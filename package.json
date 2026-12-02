@@ -9,6 +9,7 @@
     "docker:up": "docker compose up --build",
     "docker:down": "docker compose down",
     "start": "node scripts/start.js",
+    "seed": "node scripts/seed.js",
     "setup": "npm --prefix node-backend install && npm --prefix frontend install && python -m pip install -r fastapi-backend/requirements.txt",
     "db:up": "docker compose up -d --wait postgres redis"
   },

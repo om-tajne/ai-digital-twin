@@ -404,8 +404,21 @@ export default function MasteryProgressDashboard() {
 
   const skills = useMemo(() => {
     return masteryRecords.map((record) => {
-      const mastery =
-        Number(record.mastery_score) || 0;
+      const rawScore = Number(
+        record.mastery_score ?? record.score ?? record.mastery ?? 0
+      );
+      const pct =
+        record.percentage !== undefined && record.percentage !== null
+          ? Number(record.percentage)
+          : record.mastery_percentage !== undefined &&
+            record.mastery_percentage !== null
+          ? Number(record.mastery_percentage)
+          : rawScore <= 1
+          ? rawScore * 100
+          : rawScore;
+      const safePct = Number.isFinite(pct)
+        ? Math.max(0, Math.min(100, pct))
+        : 0;
 
       return {
         id:
@@ -418,7 +431,7 @@ export default function MasteryProgressDashboard() {
         name:
           record.topic || "Unknown Topic",
 
-        mastery: mastery * 100,
+        mastery: safePct,
 
         correctAnswers:
           Number(record.correct_answers) || 0,
