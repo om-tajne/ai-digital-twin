@@ -1241,12 +1241,15 @@ def get_mastery(
                 "subject": r.subject,
                 "topic": r.topic,
                 "score": r.mastery_score,
+                "mastery_score": r.mastery_score,
                 "percentage": round(
                     r.mastery_score * 100,
                     2,
                 ),
                 "correct_answers": r.correct_answers,
                 "total_questions": r.total_questions,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             }
             for r in records
         ]

@@ -12,6 +12,12 @@ const LoginForm = () => {
   });
 
   const [loading, setLoading] = useState(false);
+  const [demoHint, setDemoHint] = useState("");
+
+  const fillDemoAccount = (email, label) => {
+    setUser({ email, password: "Demo@1234" });
+    setDemoHint(`Filled ${label} (${email}) — click Login`);
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -117,6 +123,38 @@ const LoginForm = () => {
           >
             {loading ? "Authenticating..." : "Login"}
           </button>
+
+          {/* Presentation Demo Quick-Fill */}
+          <div className="mt-3 pt-3 border-top">
+            <div className="text-center text-muted small mb-2">
+              Quick Demo Credentials
+            </div>
+            <div className="d-flex gap-2">
+              <button
+                type="button"
+                className="btn btn-outline-primary btn-sm flex-fill"
+                onClick={() =>
+                  fillDemoAccount("demo@aidigitaltwin.com", "Demo Student (Pro)")
+                }
+              >
+                Demo Student (Pro)
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-secondary btn-sm flex-fill"
+                onClick={() =>
+                  fillDemoAccount("demo.free@aidigitaltwin.com", "Demo Student (Free)")
+                }
+              >
+                Demo Student (Free)
+              </button>
+            </div>
+            {demoHint && (
+              <div className="text-center text-success small mt-2">
+                {demoHint}
+              </div>
+            )}
+          </div>
 
           {/* Links */}
           <div className="text-center mt-3">

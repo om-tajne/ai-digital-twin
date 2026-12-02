@@ -100,6 +100,15 @@ npm start
 3. starts PostgreSQL (`:5434`) and Redis (`:6379`) in Docker and waits until they are healthy,
 4. launches the Node API (`:5000`), FastAPI (`:8000`), the Celery worker and the React app (`:5173`).
 
+### Demo Data (Presentation & Submission)
+Populate sample PDFs, RAG chunks, mastery progress, quiz history, AI Viva sessions, and SM-2 study schedules in one command:
+```bash
+npm run seed
+```
+Demo student accounts created by `npm run seed` (or click **Demo Student** on `/login`):
+- **Pro Demo Student:** `demo@aidigitaltwin.com` / `Demo@1234` (Aarav Sharma — full telemetry + Pro unlocked)
+- **Free Demo Student:** `demo.free@aidigitaltwin.com` / `Demo@1234` (Ananya Patel — showcases Razorpay Pro upgrade)
+
 **Before your first real session, open `.env` and set `GEMINI_API_KEY`**, then restart.
 Open **http://localhost:5173**, sign up, upload a PDF under *Upload*, then use *Test Practice*.
 
