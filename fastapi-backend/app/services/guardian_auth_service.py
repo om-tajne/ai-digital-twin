@@ -3,7 +3,11 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 
-GUARDIAN_JWT_SECRET = os.getenv("GUARDIAN_JWT_SECRET", "dev-secret-change-me")
+GUARDIAN_JWT_SECRET = (
+    os.getenv("GUARDIAN_JWT_SECRET")
+    or os.getenv("JWT_SECRET")
+    or "change_this_to_a_long_random_string"
+)
 GUARDIAN_JWT_ALGORITHM = "HS256"
 GUARDIAN_JWT_EXPIRY_HOURS = int(os.getenv("GUARDIAN_JWT_EXPIRY_HOURS", "24"))
 

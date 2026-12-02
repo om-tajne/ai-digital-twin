@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useContext, useRef } from 'react'
+import { useCallback, useMemo, useState, useEffect, useContext, useRef } from 'react'
 import {
   Button,
   Dropdown,
@@ -10,22 +10,9 @@ import {
 import { AuthContext } from '../context/AuthContext'
 import FileCard from '../components/FileCard.jsx'
 import { FASTAPI_API_URL } from '../config'
+import { authFetch, pollPdfTaskStatus } from '../utils/authFetch'
 
 const API_BASE_URL = FASTAPI_API_URL
-
-const formatDate = (dateString) => {
-  if (!dateString) return 'Recently'
-
-  const date = new Date(dateString)
-
-  if (Number.isNaN(date.getTime())) return 'Recently'
-
-  return date.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  })
-}
 
 const normalizeQuery = (value = '') => {
   return value.trim().toLowerCase()
@@ -33,13 +20,14 @@ const normalizeQuery = (value = '') => {
 
 export default function Library() {
   const { user } = useContext(AuthContext)
+  const studentId = user?.student_id
 
   const [documents, setDocuments] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedSubject, setSelectedSubject] = useState('All')
   const [sortMode, setSortMode] = useState('recent')
 
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(Boolean(studentId))
   const [loadError, setLoadError] = useState('')
   const [isUploading, setIsUploading] = useState(false)
 
@@ -57,8 +45,32 @@ export default function Library() {
   // FETCH DOCUMENTS
   // ---------------------------------------------------------
 
-  const fetchDocuments = async () => {
-    if (!user?.student_id) {
+  const loadDocumentsList = useCallback(async (id) => {
+    const response = await authFetch(
+      `${API_BASE_URL}/documents/${id}`
+    )
+
+    if (!response.ok) {
+      throw new Error('Failed to fetch documents')
+    }
+
+    const data = await response.json()
+
+    return Array.isArray(data.documents)
+      ? data.documents.map((doc) => ({
+          id: doc.document_id,
+          name: doc.filename || 'Untitled PDF',
+          subject: doc.subject || 'Uncategorized',
+          uploadedAt:
+            doc.created_at || new Date().toISOString(),
+          size: doc.size || null,
+          type: 'file',
+        }))
+      : []
+  }, [])
+
+  const fetchDocuments = useCallback(async () => {
+    if (!studentId) {
       setDocuments([])
       setLoading(false)
       return
@@ -67,29 +79,7 @@ export default function Library() {
     try {
       setLoading(true)
       setLoadError('')
-
-      const response = await fetch(
-        `${API_BASE_URL}/documents/${user.student_id}`
-      )
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch documents')
-      }
-
-      const data = await response.json()
-
-      const fetchedDocuments = Array.isArray(data.documents)
-        ? data.documents.map((doc) => ({
-            id: doc.document_id,
-            name: doc.filename || 'Untitled PDF',
-            subject: doc.subject || 'Uncategorized',
-            uploadedAt:
-              doc.created_at || new Date().toISOString(),
-            size: doc.size || null,
-            type: 'file',
-          }))
-        : []
-
+      const fetchedDocuments = await loadDocumentsList(studentId)
       setDocuments(fetchedDocuments)
     } catch (error) {
       console.error('Failed to fetch documents:', error)
@@ -99,11 +89,33 @@ export default function Library() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [studentId, loadDocumentsList])
 
   useEffect(() => {
-    fetchDocuments()
-  }, [user?.student_id])
+    if (!studentId) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const fetchedDocuments = await loadDocumentsList(studentId)
+        if (!cancelled) {
+          setDocuments(fetchedDocuments)
+          setLoadError('')
+        }
+      } catch (error) {
+        console.error('Failed to fetch documents:', error)
+        if (!cancelled) {
+          setLoadError(
+            'Could not load your library. Make sure the backend is running, then retry.'
+          )
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [studentId, loadDocumentsList])
 
   // ---------------------------------------------------------
   // SUBJECTS
@@ -302,7 +314,7 @@ export default function Library() {
         user.student_id
       )
 
-      const response = await fetch(
+      const response = await authFetch(
         `${API_BASE_URL}/upload-pdf`,
         {
           method: 'POST',
@@ -319,9 +331,26 @@ export default function Library() {
         )
       }
 
-      setUploadSuccess(
-        `${uploadFile.name} uploaded successfully.`
-      )
+      if (data.status === 'queued' && data.task_id) {
+        setUploadSuccess(`${uploadFile.name} uploaded — indexing AI chunks...`)
+        const finalStatus = await pollPdfTaskStatus(API_BASE_URL, data.task_id, {
+          onStatus: (st) => {
+            if (st.status === 'processing') {
+              setUploadSuccess(`Extracting & embedding ${uploadFile.name}...`)
+            }
+          },
+        })
+        const chunksCount = finalStatus?.chunks_created ?? data.chunks_created ?? 0
+        setUploadSuccess(
+          chunksCount > 0
+            ? `${uploadFile.name} indexed into ${chunksCount} AI chunks!`
+            : `${uploadFile.name} uploaded and queued successfully.`
+        )
+      } else {
+        setUploadSuccess(
+          `${uploadFile.name} uploaded successfully.`
+        )
+      }
 
       // Refresh library
       await fetchDocuments()
@@ -365,7 +394,7 @@ export default function Library() {
   if (!itemToDelete) return
 
   try {
-    const response = await fetch(
+    const response = await authFetch(
       `${API_BASE_URL}/documents/${itemToDelete.id}`,
       {
         method: 'DELETE',

@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_API_URL } from "../config";
+import { authFetch } from "../utils/authFetch";
 import "./Header.css";
 
 const Header = () => {
@@ -32,7 +33,7 @@ const Header = () => {
   useEffect(() => {
     if (!studentId || !searchOpen) return;
     let cancelled = false;
-    fetch(`${FASTAPI_API_URL}/mastery/${studentId}`)
+    authFetch(`${FASTAPI_API_URL}/mastery/${studentId}`)
       .then((r) => (r.ok ? r.json() : { mastery: [] }))
       .then((d) => {
         if (!cancelled) setTopics(Array.isArray(d?.mastery) ? d.mastery : []);

@@ -13,13 +13,11 @@ import {
   Spinner,
   Stack,
 } from 'react-bootstrap'
-import {
-  practiceQuestionBank,
-} from '../data/mockData.js'
 import VivaRoom from './VivaRoom.jsx'
 import VivaResultsView from '../components/VivaResultsView.jsx'
 import { computeVivaResultsSummary } from '../utils/vivaUtils.js'
 import { FASTAPI_URL } from '../config.js'
+import { authFetch } from '../utils/authFetch'
 
 const API_URL = FASTAPI_URL
 
@@ -319,25 +317,6 @@ function getElapsedSeconds(
   )
 }
 
-function buildGeneratedQuestions(
-  subjectIds,
-  requestedCount
-) {
-  const selectedSet = new Set(subjectIds)
-
-  const filtered =
-    practiceQuestionBank.filter(
-      (question) =>
-        selectedSet.size === 0 ||
-        selectedSet.has(question.subjectId)
-    )
-
-  return filtered.slice(
-    0,
-    requestedCount
-  )
-}
-
 function normalizeGeneratedQuestions(
   rawQuestions,
   defaultSubject = 'General'
@@ -442,6 +421,7 @@ function normalizeGeneratedQuestions(
         correctOptionId: correctOption?.id || null,
         expectedAnswer: resolvedExpectedAnswer,
         explanation: resolvedExplanation,
+        hint: String(question?.hint || '').trim(),
 
         subjectName:
           question?.subjectName ||
@@ -917,6 +897,8 @@ export default function TestPage() {
     setDisplayNow,
   ] = useState(() => Date.now())
 
+  const [revealedHintId, setRevealedHintId] = useState(null)
+
   useEffect(() => {
     if (
       sessionState !== 'quiz' &&
@@ -1001,7 +983,7 @@ export default function TestPage() {
       const timeoutId = setTimeout(() => controller.abort(), 15000)
 
       try {
-        const response = await fetch(
+        const response = await authFetch(
           `${API_URL}/api/v1/documents/${studentId}`,
           { signal: controller.signal }
         )
@@ -1071,7 +1053,7 @@ export default function TestPage() {
     }
 
     fetchUploadedDocuments()
-  }, [user?.student_id, user?.id, documentsReloadKey])
+  }, [user?.student_id, user?.id, documentsReloadKey, searchParams])
 
   const initializeSession = async () => {
     console.log('🔥 INITIALIZE SESSION CLICKED')
@@ -1115,7 +1097,7 @@ export default function TestPage() {
       console.log('SELECTED DOCUMENTS:', selectedDocuments)
       console.log('DOCUMENT IDS USED:', selectedDocumentIds)
 
-      const response = await fetch(
+      const response = await authFetch(
         `${API_URL}/api/v1/tests/generate`,
         {
           method: 'POST',
@@ -1205,7 +1187,7 @@ export default function TestPage() {
     try {
       // No document_ids on purpose: the backend then retrieves the chunks
       // most relevant to this topic from ALL of the student's notes.
-      const response = await fetch(`${API_URL}/api/v1/tests/generate`, {
+      const response = await authFetch(`${API_URL}/api/v1/tests/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1271,7 +1253,6 @@ export default function TestPage() {
 
   useEffect(() => {
     if (!targetTopic) {
-      setTargetStatus('idle')
       return
     }
 
@@ -1357,7 +1338,7 @@ export default function TestPage() {
   const handleSubmitQuiz = async () => {
     if (submitting) return;
 
-    const completedAt = Date.now();
+    const completedAt = new Date().getTime();
 
     const result = createQuizResults(
       questions,
@@ -1402,7 +1383,7 @@ export default function TestPage() {
 
       for (const item of items) {
         try {
-          const response = await fetch(`${API_URL}/api/v1/mastery/update`, {
+          const response = await authFetch(`${API_URL}/api/v1/mastery/update`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1444,8 +1425,8 @@ export default function TestPage() {
     }
   };
 
-  const handleVivaComplete = async (completedTranscript) => {
-    const completedAt = Date.now()
+  const handleVivaComplete = async (completedTranscript, options = {}) => {
+    const completedAt = new Date().getTime()
 
     const safeTranscript = Array.isArray(completedTranscript)
       ? completedTranscript.filter((entry) => entry?.examinerText)
@@ -1455,7 +1436,8 @@ export default function TestPage() {
       safeTranscript,
       sessionStartedAt,
       completedAt,
-      questions.length
+      questions.length,
+      options?.summary || null
     )
 
     setVivaResults(initialResult)
@@ -1465,9 +1447,9 @@ export default function TestPage() {
     const studentId = user?.student_id || user?.id
     const topicLabel = selectedSubjectNames.join(', ') || 'General'
 
-    // Persist viva session & exchanges to backend (non-blocking for UI transition)
-    if (safeTranscript.length > 0) {
-      fetch(`${API_URL}/api/v1/viva/complete`, {
+    // Persist viva session & exchanges to backend (skip if WebSocket session already persisted it)
+    if (safeTranscript.length > 0 && !options?.alreadyPersisted) {
+      authFetch(`${API_URL}/api/v1/viva/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2140,7 +2122,7 @@ export default function TestPage() {
           />
 
           <h3
-            className="mb-4"
+            className="mb-3"
             style={{
               fontSize: 28,
               lineHeight: 1.3,
@@ -2149,6 +2131,47 @@ export default function TestPage() {
           >
             {currentQuestion.question}
           </h3>
+
+          {currentQuestion.hint ? (
+            <div className="mb-4">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline-info"
+                onClick={() =>
+                  setRevealedHintId((prev) =>
+                    prev === currentQuestion.id ? null : currentQuestion.id
+                  )
+                }
+              >
+                <i
+                  className={`bi ${
+                    revealedHintId === currentQuestion.id
+                      ? 'bi-lightbulb-fill'
+                      : 'bi-lightbulb'
+                  } me-2`}
+                />
+                {revealedHintId === currentQuestion.id ? 'Hide Hint' : 'Show Hint'}
+              </Button>
+
+              {revealedHintId === currentQuestion.id ? (
+                <div
+                  className="mt-2 p-3 rounded-3"
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    color: '#bae6fd',
+                    fontSize: 14,
+                  }}
+                >
+                  <strong className="me-1">Hint:</strong>
+                  {currentQuestion.hint}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="mb-4" />
+          )}
 
           <div className="d-grid gap-3">
             {(
@@ -2365,7 +2388,8 @@ export default function TestPage() {
       const scores = valid
         .map((m) =>
           Number(
-            m.mastery_percentage ?? (m.mastery_score * 100) ?? 0
+            m.mastery_percentage ??
+              (typeof m.mastery_score === 'number' ? m.mastery_score * 100 : 0)
           )
         )
         .filter((v) => !isNaN(v))
@@ -2394,8 +2418,9 @@ export default function TestPage() {
     const score = Math.round(
       Number(
         masteryResult.mastery_percentage ??
-          (masteryResult.mastery_score * 100) ??
-          0
+          (typeof masteryResult.mastery_score === 'number'
+            ? masteryResult.mastery_score * 100
+            : 0)
       )
     )
     return {

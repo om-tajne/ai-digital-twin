@@ -1,4 +1,4 @@
-import React, {
+import {
   useContext,
   useEffect,
   useMemo,
@@ -7,6 +7,7 @@ import React, {
 
 import { AuthContext } from "./context/AuthContext";
 import { FASTAPI_URL } from "./config";
+import { authFetch } from "./utils/authFetch";
 
 const API_URL = FASTAPI_URL;
 
@@ -312,7 +313,7 @@ export default function MasteryProgressDashboard() {
       setError("");
 
       try {
-        const response = await fetch(
+        const response = await authFetch(
           `${API_URL}/api/v1/mastery/${studentId}`
         );
 

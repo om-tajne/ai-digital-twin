@@ -41,6 +41,9 @@ services:
       - PORT=5000
       - DATABASE_URL=postgresql://twin_user:twin_password@postgres:5432/twin_db
       - REDIS_URL=redis://redis:6379
+      - FASTAPI_URL=http://fastapi-backend:8000
+      - JWT_SECRET=${JWT_SECRET:-change_this_to_a_long_random_string}
+      - GUARDIAN_JWT_SECRET=${GUARDIAN_JWT_SECRET:-change_this_to_a_long_random_string}
       - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
@@ -65,7 +68,11 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-auto}
+      - JWT_SECRET=${JWT_SECRET:-change_this_to_a_long_random_string}
       - GUARDIAN_JWT_SECRET=${GUARDIAN_JWT_SECRET:-change_this_to_a_long_random_string}
+      - UPLOAD_TEMP_DIR=/app/shared_uploads
+    volumes:
+      - shared_uploads:/app/shared_uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,7 +111,11 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-auto}
+      - JWT_SECRET=${JWT_SECRET:-change_this_to_a_long_random_string}
       - GUARDIAN_JWT_SECRET=${GUARDIAN_JWT_SECRET:-change_this_to_a_long_random_string}
+      - UPLOAD_TEMP_DIR=/app/shared_uploads
+    volumes:
+      - shared_uploads:/app/shared_uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -119,4 +130,6 @@ networks:
 
 volumes:
   pgdata:
+    driver: local
+  shared_uploads:
     driver: local

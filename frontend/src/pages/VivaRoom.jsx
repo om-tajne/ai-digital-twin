@@ -1,10 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Card, Col, Form, ProgressBar, Row, Spinner } from 'react-bootstrap'
 import { practiceQuestionBank } from '../data/mockData.js'
 import { FASTAPI_URL } from '../config.js'
 import { AuthContext } from '../context/AuthContext.jsx'
 import VivaResultsView from '../components/VivaResultsView.jsx'
 import { computeVivaResultsSummary } from '../utils/vivaUtils.js'
+import { authFetch, getAuthToken } from '../utils/authFetch.js'
 
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'between',
@@ -130,6 +131,31 @@ function tokenizeMeaningful(text, exclude = new Set()) {
     out.push(tok)
   }
   return out
+}
+
+function normalizeWsTranscript(rawTranscript, defaultSubject = '', defaultTopic = '') {
+  return (Array.isArray(rawTranscript) ? rawTranscript : []).map((item, idx) => ({
+    id: `ws-${item.question_number || idx + 1}-${idx}`,
+    questionNumber: item.question_number || idx + 1,
+    questionPreview: item.question,
+    examinerText: item.question,
+    studentText: item.answer || 'No answer provided.',
+    subjectName: defaultSubject || item.topic || 'General',
+    category: item.topic || defaultTopic || 'General',
+    sourceLabel: 'Live AI Examiner',
+    expectedAnswer: item.evaluation?.expected_answer || '',
+    score: Number(item.evaluation?.score ?? 0),
+    maxScore: Number(item.evaluation?.max_score ?? 10),
+    verdict:
+      item.evaluation?.verdict ||
+      (item.evaluation?.is_correct ? 'correct' : 'incorrect'),
+    isCorrect: Boolean(item.evaluation?.is_correct),
+    feedback: item.evaluation?.feedback || '',
+    strengths: item.evaluation?.strengths || [],
+    areasToImprove: item.evaluation?.areas_to_improve || [],
+    missingConcepts: item.evaluation?.missing_concepts || [],
+    evaluation: item.evaluation || {},
+  }))
 }
 
 function evaluateLocallyFallback(questionObj, answerText) {
@@ -406,14 +432,58 @@ export default function VivaRoom({
   const [standaloneSummary, setStandaloneSummary] = useState(null)
   const [standaloneSyncStatus, setStandaloneSyncStatus] = useState(null)
   const [internalSeconds, setInternalSeconds] = useState(0)
+  const [liveSession, setLiveSession] = useState(null)
+  const [wsEvaluating, setWsEvaluating] = useState(false)
+  const [wsLastFeedback, setWsLastFeedback] = useState(null)
+  const [wsStatusHint, setWsStatusHint] = useState('')
+  const [wsAnsweredCount, setWsAnsweredCount] = useState(0)
 
   const recognitionRef = useRef(null)
   const recognitionRunIdRef = useRef(0)
   const baseAnswerRef = useRef('')
   const latestAnswerRef = useRef('')
   const answerInputRef = useRef(null)
+  const wsRef = useRef(null)
+  const wsExchangesRef = useRef([])
+  const audioPlayerRef = useRef(null)
+  const mediaRecorderRef = useRef(null)
+  const mediaStreamRef = useRef(null)
+  const recordedChunksRef = useRef([])
+  const recordedAudioRef = useRef({ base64: '', filename: 'answer.webm' })
+  const onCompleteRef = useRef(onComplete)
+  const internalSecondsRef = useRef(0)
+  const liveSessionRef = useRef(null)
+  const wsEndingRef = useRef(false)
+  const wsFinalizedRef = useRef(false)
+  const endFallbackTimerRef = useRef(null)
+  const fallbackEndRef = useRef(null)
 
-  const currentQuestion = questions[currentIndex] || null
+  useEffect(() => {
+    onCompleteRef.current = onComplete
+  }, [onComplete])
+
+  useEffect(() => {
+    internalSecondsRef.current = internalSeconds
+  }, [internalSeconds])
+
+  useEffect(() => {
+    liveSessionRef.current = liveSession
+  }, [liveSession])
+
+  const isWsLive = liveSession?.mode === 'ws' && liveSession?.connected
+  const activeQuestionObj = isWsLive
+    ? {
+        id: `ws-q-${liveSession.currentNumber || 1}`,
+        question: liveSession.questionText || questions[0]?.question || '',
+        category: liveSession.topic || 'General',
+        topic: liveSession.topic || 'General',
+        subjectName:
+          questions?.[0]?.subjectName || liveSession.topic || 'Viva Session',
+        sourceLabel: 'Live AI Examiner',
+        audioBase64: liveSession.audioBase64 || null,
+      }
+    : questions[currentIndex] || null
+  const currentQuestion = activeQuestionObj
 
   useEffect(() => {
     if (elapsedLabel !== null || standaloneSummary) return undefined
@@ -439,6 +509,36 @@ export default function VivaRoom({
     }
   }, [])
 
+  const stopAudioPlayback = useCallback(() => {
+    if (audioPlayerRef.current) {
+      try {
+        audioPlayerRef.current.pause()
+        audioPlayerRef.current.src = ''
+      } catch {
+        // ignore audio cleanup error
+      }
+      audioPlayerRef.current = null
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  }, [])
+
+  const stopMediaRecorderSilently = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop()
+      } catch {
+        // ignore recorder stop error
+      }
+    }
+    mediaRecorderRef.current = null
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop())
+      mediaStreamRef.current = null
+    }
+  }, [])
+
   const stopRecognitionSilently = () => {
     recognitionRunIdRef.current += 1
     const active = recognitionRef.current
@@ -453,18 +553,444 @@ export default function VivaRoom({
       }
       recognitionRef.current = null
     }
+    stopMediaRecorderSilently()
     baseAnswerRef.current = latestAnswerRef.current.trim()
     setInterimHint('')
   }
 
   useEffect(() => {
     return () => {
+      if (endFallbackTimerRef.current) {
+        window.clearTimeout(endFallbackTimerRef.current)
+        endFallbackTimerRef.current = null
+      }
       stopRecognitionSilently()
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
+      stopAudioPlayback()
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'Unmount')
+        } catch {
+          // ignore ws close
+        }
+        wsRef.current = null
       }
     }
-  }, [])
+  }, [stopAudioPlayback, stopMediaRecorderSilently]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const syncStandaloneProgress = useCallback(
+    async (entries, { alreadyPersisted = false } = {}) => {
+      if (!entries || entries.length === 0) {
+        setStandaloneSyncStatus(null)
+        return
+      }
+      if (!effectiveStudentId) {
+        setStandaloneSyncStatus('unauthenticated')
+        return
+      }
+
+      const completedAtMs = Date.now()
+      const startedAtMs = Math.max(
+        0,
+        completedAtMs - internalSecondsRef.current * 1000
+      )
+      const primaryTopic =
+        entries[0]?.subjectName || entries[0]?.category || 'Viva Practice'
+
+      let sessionSaved = alreadyPersisted
+      if (!alreadyPersisted) {
+        try {
+          const completeResp = await authFetch(`${FASTAPI_URL}/api/v1/viva/complete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              student_id: effectiveStudentId,
+              topic: primaryTopic,
+              started_at_ms: startedAtMs,
+              completed_at_ms: completedAtMs,
+              exchanges: entries.map((item) => ({
+                question_number: item.questionNumber,
+                question: item.examinerText,
+                answer: item.studentText,
+                topic: item.category,
+                subject: item.subjectName,
+                expected_answer: item.expectedAnswer,
+                evaluation: item.evaluation,
+              })),
+            }),
+          })
+          sessionSaved = completeResp.ok
+        } catch {
+          sessionSaved = false
+        }
+      }
+
+      let masterySavedCount = 0
+      for (const item of entries) {
+        try {
+          const masteryResp = await authFetch(`${FASTAPI_URL}/api/v1/mastery/update`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              student_id: effectiveStudentId,
+              subject: item.subjectName || 'General',
+              topic: item.category || 'General',
+              is_correct: Boolean(item.isCorrect),
+            }),
+          })
+          if (masteryResp.ok) {
+            masterySavedCount += 1
+          }
+        } catch {
+          // Continue remaining updates
+        }
+      }
+
+      if (sessionSaved && masterySavedCount > 0) {
+        setStandaloneSyncStatus('saved')
+      } else if (sessionSaved || masterySavedCount > 0) {
+        setStandaloneSyncStatus('partial')
+      } else {
+        setStandaloneSyncStatus('error')
+      }
+    },
+    [effectiveStudentId]
+  )
+
+  const speakWithBrowserTTS = useCallback(
+    (textToSpeak) => {
+      if (!textToSpeak || !('speechSynthesis' in window)) {
+        setVoiceState('ready')
+        return
+      }
+      try {
+        window.speechSynthesis.cancel()
+        setVoiceError('')
+        setVoiceState('speaking')
+
+        const utterance = new SpeechSynthesisUtterance(textToSpeak)
+        utterance.lang = 'en-US'
+        utterance.rate = 0.94
+        utterance.pitch = 1
+        utterance.volume = 1
+
+        const available = window.speechSynthesis.getVoices() || voices
+        const englishVoices = available.filter((v) =>
+          v.lang?.toLowerCase().startsWith('en')
+        )
+        const chosen =
+          englishVoices.find((v) =>
+            /google|natural|microsoft|samantha|zira|david/i.test(v.name)
+          ) ||
+          englishVoices[0] ||
+          available[0]
+        if (chosen) utterance.voice = chosen
+
+        utterance.onstart = () => setVoiceState('speaking')
+        utterance.onend = () => setVoiceState('ready')
+        utterance.onerror = () => setVoiceState('ready')
+
+        window.speechSynthesis.resume()
+        window.speechSynthesis.speak(utterance)
+      } catch {
+        setVoiceState('ready')
+      }
+    },
+    [voices]
+  )
+
+  const playServerAudioOrSpeech = useCallback(
+    (textToSpeak, audioBase64 = null) => {
+      stopAudioPlayback()
+      if (audioBase64) {
+        try {
+          const audio = new Audio(`data:audio/mp3;base64,${audioBase64}`)
+          audioPlayerRef.current = audio
+          setVoiceState('speaking')
+          audio.onended = () => {
+            audioPlayerRef.current = null
+            setVoiceState('ready')
+          }
+          audio.onerror = () => {
+            audioPlayerRef.current = null
+            speakWithBrowserTTS(textToSpeak)
+          }
+          audio.play().catch(() => {
+            audioPlayerRef.current = null
+            setVoiceState('ready')
+          })
+          return
+        } catch {
+          // Fall back to browser speechSynthesis
+        }
+      }
+      speakWithBrowserTTS(textToSpeak)
+    },
+    [speakWithBrowserTTS, stopAudioPlayback]
+  )
+
+  // Connect to /api/v1/viva/start + WS /api/v1/viva/ws/{session_id} for adaptive live sessions
+  useEffect(() => {
+    const token = getAuthToken()
+    if (!effectiveStudentId || !token) return undefined
+
+    let cancelled = false
+    const maxQuestions = Math.max(
+      1,
+      Math.min(Array.isArray(questions) && questions.length ? questions.length : 5, 10)
+    )
+    const defaultSubject =
+      questions?.[0]?.subjectName && questions[0].subjectName !== 'General'
+        ? questions[0].subjectName
+        : undefined
+    const defaultTopic =
+      defaultSubject ||
+      (questions?.[0]?.category && questions[0].category !== 'General'
+        ? questions[0].category
+        : undefined)
+
+    ;(async () => {
+      try {
+        const res = await authFetch(`${FASTAPI_URL}/api/v1/viva/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            student_id: effectiveStudentId,
+            document_ids:
+              Array.isArray(documentIds) && documentIds.length ? documentIds : undefined,
+            topic: defaultTopic,
+            max_questions: maxQuestions,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (cancelled) return
+        if (!res.ok || !data?.session_id) {
+          setLiveSession({ mode: 'fallback' })
+          return
+        }
+
+        const wsBase = FASTAPI_URL.replace(/^http:/i, 'ws:')
+          .replace(/^https:/i, 'wss:')
+          .replace(/\/+$/, '')
+        const wsUrl = `${wsBase}/api/v1/viva/ws/${encodeURIComponent(
+          data.session_id
+        )}?token=${encodeURIComponent(token)}`
+
+        wsExchangesRef.current = []
+        wsEndingRef.current = false
+        wsFinalizedRef.current = false
+        setWsAnsweredCount(0)
+        const ws = new WebSocket(wsUrl)
+        wsRef.current = ws
+
+        ws.onopen = () => {
+          if (cancelled) {
+            ws.close(1000)
+            return
+          }
+          setLiveSession({
+            mode: 'ws',
+            connected: true,
+            sessionId: data.session_id,
+            maxQuestions,
+            currentNumber: data.question_number || 1,
+            questionText: data.question?.question || '',
+            topic: data.question?.topic || defaultTopic || 'General',
+            audioBase64: null,
+          })
+        }
+
+        ws.onmessage = async (event) => {
+          if (cancelled) return
+          let msg
+          try {
+            msg = JSON.parse(event.data)
+          } catch {
+            return
+          }
+
+          if (msg.type === 'question') {
+            latestAnswerRef.current = ''
+            baseAnswerRef.current = ''
+            recordedAudioRef.current = { base64: '', filename: 'answer.webm' }
+            setLiveAnswer('')
+            setInterimHint('')
+            setWsEvaluating(false)
+            setWsStatusHint('')
+            setVoiceError('')
+            setLiveSession((prev) => ({
+              ...(prev || {}),
+              mode: 'ws',
+              connected: true,
+              currentNumber: msg.question_number || (prev?.currentNumber || 1),
+              questionText: msg.question || '',
+              topic: msg.topic || prev?.topic || 'General',
+              audioBase64: msg.audio_base64 || null,
+            }))
+            playServerAudioOrSpeech(msg.question, msg.audio_base64)
+          } else if (msg.type === 'audio_received') {
+            setWsEvaluating(true)
+            setWsStatusHint(msg.message || 'Audio received. Transcribing with Gemini STT...')
+          } else if (msg.type === 'transcript_ready') {
+            const transcribed = String(msg.text || '').trim()
+            latestAnswerRef.current = transcribed
+            baseAnswerRef.current = transcribed
+            setLiveAnswer(transcribed)
+            setWsStatusHint('Transcript captured — evaluating answer...')
+          } else if (msg.type === 'evaluation_started') {
+            setWsEvaluating(true)
+            setWsStatusHint('Examiner is grading your answer...')
+          } else if (msg.type === 'evaluation') {
+            const ev = msg.evaluation || {}
+            const entry = {
+              id: `ws-${msg.question_number}-${Date.now()}`,
+              questionNumber: msg.question_number || wsExchangesRef.current.length + 1,
+              questionPreview: msg.question,
+              examinerText: msg.question,
+              studentText: msg.answer || 'No answer provided.',
+              subjectName: defaultSubject || msg.topic || 'General',
+              category: msg.topic || defaultTopic || 'General',
+              sourceLabel: 'Live AI Examiner',
+              expectedAnswer: ev.expected_answer || '',
+              score: Number(ev.score ?? 0),
+              maxScore: Number(ev.max_score ?? 10),
+              verdict: ev.verdict || (ev.is_correct ? 'correct' : 'incorrect'),
+              isCorrect: Boolean(ev.is_correct),
+              feedback: ev.feedback || '',
+              strengths: Array.isArray(ev.strengths) ? ev.strengths : [],
+              areasToImprove: Array.isArray(ev.areas_to_improve)
+                ? ev.areas_to_improve
+                : [],
+              missingConcepts: Array.isArray(ev.missing_concepts)
+                ? ev.missing_concepts
+                : [],
+              evaluation: ev,
+            }
+            wsExchangesRef.current = [...wsExchangesRef.current, entry]
+            setWsAnsweredCount(wsExchangesRef.current.length)
+            setWsLastFeedback({
+              questionNumber: entry.questionNumber,
+              score: entry.score,
+              maxScore: entry.maxScore,
+              verdict: entry.verdict,
+              feedback: entry.feedback,
+            })
+          } else if (
+            msg.type === 'session_completed' ||
+            msg.type === 'session_ended' ||
+            msg.type === 'session_timeout'
+          ) {
+            if (wsFinalizedRef.current) return
+            wsFinalizedRef.current = true
+            wsEndingRef.current = false
+            if (endFallbackTimerRef.current) {
+              window.clearTimeout(endFallbackTimerRef.current)
+              endFallbackTimerRef.current = null
+            }
+            setWsEvaluating(false)
+            setWsStatusHint('')
+            try {
+              ws.close(1000, 'Completed')
+            } catch {
+              // ignore
+            }
+            wsRef.current = null
+            const rawTranscript = Array.isArray(msg.transcript) ? msg.transcript : []
+            const finalTranscript = rawTranscript.length
+              ? normalizeWsTranscript(rawTranscript, defaultSubject, defaultTopic)
+              : wsExchangesRef.current
+
+            const isPersisted =
+              msg.persisted !== undefined
+                ? Boolean(msg.persisted)
+                : finalTranscript.length > 0
+
+            if (onCompleteRef.current) {
+              onCompleteRef.current(finalTranscript, {
+                alreadyPersisted: isPersisted,
+                summary: msg.summary || null,
+              })
+            } else {
+              await syncStandaloneProgress(finalTranscript, {
+                alreadyPersisted: isPersisted,
+              })
+              setStandaloneSummary(finalTranscript)
+            }
+          } else if (msg.type === 'error') {
+            if (wsEndingRef.current) {
+              if (endFallbackTimerRef.current) {
+                window.clearTimeout(endFallbackTimerRef.current)
+                endFallbackTimerRef.current = null
+              }
+              await fallbackEndRef.current?.(latestAnswerRef.current.trim())
+              return
+            }
+            setWsEvaluating(false)
+            setWsStatusHint('')
+            // If server audio STT failed but browser transcript exists, submit text cleanly
+            if (
+              ['STT_NOT_CONFIGURED', 'TRANSCRIPTION_FAILED', 'UNCLEAR_AUDIO'].includes(
+                msg.code
+              ) &&
+              latestAnswerRef.current.trim() &&
+              ws.readyState === WebSocket.OPEN
+            ) {
+              ws.send(
+                JSON.stringify({
+                  type: 'answer',
+                  text: latestAnswerRef.current.trim(),
+                })
+              )
+              setWsEvaluating(true)
+              return
+            }
+            setVoiceError(msg.message || 'Examiner encountered an issue.')
+          }
+        }
+
+        ws.onerror = () => {
+          if (cancelled) return
+          if (wsEndingRef.current && !wsFinalizedRef.current) {
+            fallbackEndRef.current?.(latestAnswerRef.current.trim())
+            return
+          }
+          if (wsExchangesRef.current.length === 0) {
+            setLiveSession({ mode: 'fallback' })
+          }
+        }
+
+        ws.onclose = () => {
+          if (cancelled) return
+          if (wsEndingRef.current && !wsFinalizedRef.current) {
+            fallbackEndRef.current?.(latestAnswerRef.current.trim())
+            return
+          }
+          setLiveSession((prev) =>
+            prev?.mode === 'ws' ? { ...prev, connected: false } : prev
+          )
+        }
+      } catch {
+        if (!cancelled) {
+          setLiveSession({ mode: 'fallback' })
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      if (endFallbackTimerRef.current) {
+        window.clearTimeout(endFallbackTimerRef.current)
+        endFallbackTimerRef.current = null
+      }
+      if (wsRef.current) {
+        try {
+          wsRef.current.close(1000, 'Cleanup')
+        } catch {
+          // ignore
+        }
+        wsRef.current = null
+      }
+    }
+  }, [effectiveStudentId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (voiceState === 'listening' && answerInputRef.current) {
@@ -498,84 +1024,96 @@ export default function VivaRoom({
     setCurrentIndex(targetIdx)
   }
 
-  const getVoice = () => {
-    const englishVoices = voices.filter((voice) =>
-      voice.lang?.toLowerCase().startsWith('en')
-    )
-    return (
-      englishVoices.find((voice) =>
-        /google|natural|microsoft|samantha|zira|david/i.test(voice.name)
-      ) ||
-      englishVoices[0] ||
-      voices[0] ||
-      null
-    )
-  }
-
   const speakQuestion = () => {
     if (!currentQuestion?.question) return
 
-    if (!('speechSynthesis' in window)) {
-      setVoiceError('Voice playback is not supported in this browser.')
-      return
-    }
-
     stopRecognitionSilently()
-    window.speechSynthesis.cancel()
-    setVoiceError('')
-    setVoiceState('speaking')
-
-    const utterance = new SpeechSynthesisUtterance(currentQuestion.question)
-    utterance.lang = 'en-US'
-    utterance.rate = 0.94
-    utterance.pitch = 1
-    utterance.volume = 1
-
-    const voice = getVoice()
-    if (voice) utterance.voice = voice
-
-    utterance.onstart = () => setVoiceState('speaking')
-    utterance.onend = () => setVoiceState('ready')
-    utterance.onerror = () => {
-      setVoiceState('ready')
-      setVoiceError('Voice could not be played. Click Hear Question again.')
-    }
-
-    window.speechSynthesis.resume()
-    window.speechSynthesis.speak(utterance)
+    playServerAudioOrSpeech(
+      currentQuestion.question,
+      currentQuestion.audioBase64 || null
+    )
   }
 
   const stopSpeaking = () => {
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
+    stopAudioPlayback()
     setVoiceState('ready')
   }
 
-  const startAnswer = () => {
+  const startAnswer = async () => {
+    if (!currentQuestion) return
+
+    stopAudioPlayback()
+    stopRecognitionSilently()
+    setVoiceError('')
+    recordedChunksRef.current = []
+    recordedAudioRef.current = { base64: '', filename: 'answer.webm' }
+
+    const existing = latestAnswerRef.current.trim()
+    baseAnswerRef.current = existing
+    latestAnswerRef.current = existing
+    setInterimHint('')
+
+    let startedAnyCapture = false
+
+    // Start MediaRecorder for Gemini server-side STT when connected over WebSocket
+    if (
+      isWsLive &&
+      navigator.mediaDevices?.getUserMedia &&
+      typeof window.MediaRecorder !== 'undefined'
+    ) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        mediaStreamRef.current = stream
+        const mimeType = window.MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : window.MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : ''
+        const recorder = mimeType
+          ? new window.MediaRecorder(stream, { mimeType })
+          : new window.MediaRecorder(stream)
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            recordedChunksRef.current.push(ev.data)
+          }
+        }
+        recorder.onstop = () => {
+          const blob = new Blob(recordedChunksRef.current, {
+            type: mimeType || 'audio/webm',
+          })
+          if (blob.size > 0) {
+            const reader = new FileReader()
+            reader.onloadend = () => {
+              const dataUrl = String(reader.result || '')
+              const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl
+              const ext = (mimeType || '').includes('mp4') ? 'answer.mp4' : 'answer.webm'
+              recordedAudioRef.current = { base64: b64, filename: ext }
+            }
+            reader.readAsDataURL(blob)
+          }
+        }
+        mediaRecorderRef.current = recorder
+        recorder.start(250)
+        startedAnyCapture = true
+      } catch {
+        // Microphone capture is optional when SpeechRecognition or typing is used
+      }
+    }
+
     const SpeechRecognition =
       window.SpeechRecognition || window.webkitSpeechRecognition
 
     if (!SpeechRecognition) {
+      if (startedAnyCapture) {
+        setVoiceState('listening')
+        return
+      }
       setVoiceError(
         'Speech recognition is not supported in this browser. You can still type your answer in the box on the right.'
       )
       return
     }
 
-    if (!currentQuestion) return
-
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
-
-    stopRecognitionSilently()
-    setVoiceError('')
-
-    const existing = latestAnswerRef.current.trim()
-    baseAnswerRef.current = existing
-    latestAnswerRef.current = existing
-    setInterimHint('')
     setVoiceState('listening')
 
     const runId = ++recognitionRunIdRef.current
@@ -648,6 +1186,9 @@ export default function VivaRoom({
 
       baseAnswerRef.current = latestAnswerRef.current.trim()
       setInterimHint('')
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        return
+      }
       setVoiceState('ready')
 
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
@@ -669,15 +1210,19 @@ export default function VivaRoom({
       if (runId !== recognitionRunIdRef.current) return
       baseAnswerRef.current = latestAnswerRef.current.trim()
       setInterimHint('')
-      setVoiceState((prev) => (prev === 'listening' ? 'ready' : prev))
+      if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') {
+        setVoiceState((prev) => (prev === 'listening' ? 'ready' : prev))
+      }
     }
 
     recognitionRef.current = recognition
     try {
       recognition.start()
     } catch {
-      setVoiceState('ready')
-      setVoiceError('Could not start microphone. Please try again or type your answer.')
+      if (!startedAnyCapture) {
+        setVoiceState('ready')
+        setVoiceError('Could not start microphone. Please try again or type your answer.')
+      }
     }
   }
 
@@ -685,6 +1230,200 @@ export default function VivaRoom({
     stopRecognitionSilently()
     persistDraftForIndex(currentIndex, latestAnswerRef.current)
     setVoiceState('ready')
+  }
+
+  const submitWsAnswer = () => {
+    if (!isWsLive || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return
+    }
+    if (wsEvaluating || isSubmitting) return
+
+    stopRecognitionSilently()
+    stopAudioPlayback()
+    setVoiceError('')
+
+    const textAnswer = latestAnswerRef.current.trim()
+    const audioPayload = recordedAudioRef.current
+
+    if (!textAnswer && audioPayload?.base64) {
+      setWsEvaluating(true)
+      setWsStatusHint('Sending audio to Gemini STT examiner...')
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'audio',
+          data: audioPayload.base64,
+          filename: audioPayload.filename || 'answer.webm',
+        })
+      )
+      return
+    }
+
+    if (!textAnswer) {
+      setVoiceError('Please speak or type your answer before submitting.')
+      return
+    }
+
+    setWsEvaluating(true)
+    setWsStatusHint('Submitting answer for adaptive follow-up...')
+    wsRef.current.send(
+      JSON.stringify({
+        type: 'answer',
+        text: textAnswer,
+      })
+    )
+  }
+
+  const fallbackEndVivaSession = async (draftText = '') => {
+    if (wsFinalizedRef.current) return
+    wsFinalizedRef.current = true
+    wsEndingRef.current = false
+    if (endFallbackTimerRef.current) {
+      window.clearTimeout(endFallbackTimerRef.current)
+      endFallbackTimerRef.current = null
+    }
+
+    stopRecognitionSilently()
+    stopAudioPlayback()
+    setWsEvaluating(true)
+    setWsStatusHint('Finalizing your Viva results...')
+
+    if (wsRef.current) {
+      try {
+        wsRef.current.close(1000, 'Ended')
+      } catch {
+        // ignore ws close
+      }
+      wsRef.current = null
+    }
+
+    const sessionInfo = liveSessionRef.current
+    const cleanDraft = String(draftText || '').trim()
+
+    try {
+      if (sessionInfo?.sessionId) {
+        const controller = new AbortController()
+        const abortId = window.setTimeout(() => controller.abort(), 4500)
+        try {
+          const res = await authFetch(`${FASTAPI_URL}/api/v1/viva/end`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              session_id: sessionInfo.sessionId,
+              draft_answer: cleanDraft || undefined,
+            }),
+          })
+          window.clearTimeout(abortId)
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}))
+            const rawTranscript = Array.isArray(data.transcript) ? data.transcript : []
+            const finalTranscript = rawTranscript.length
+              ? normalizeWsTranscript(
+                  rawTranscript,
+                  questions?.[0]?.subjectName || sessionInfo?.topic || 'General',
+                  sessionInfo?.topic || 'General'
+                )
+              : wsExchangesRef.current
+
+            const isPersisted =
+              data.persisted !== undefined
+                ? Boolean(data.persisted)
+                : finalTranscript.length > 0
+
+            setWsEvaluating(false)
+            setWsStatusHint('')
+            if (onCompleteRef.current) {
+              onCompleteRef.current(finalTranscript, {
+                alreadyPersisted: isPersisted,
+                summary: data.summary || null,
+              })
+            } else {
+              await syncStandaloneProgress(finalTranscript, {
+                alreadyPersisted: isPersisted,
+              })
+              setStandaloneSummary(finalTranscript)
+            }
+            return
+          }
+        } catch {
+          window.clearTimeout(abortId)
+        }
+      }
+
+      // Offline / error resilient fallback: never trap the student on End Viva
+      const combined = [...wsExchangesRef.current]
+      if (cleanDraft && currentQuestion?.question) {
+        const localEval = evaluateLocallyFallback(currentQuestion, cleanDraft)
+        combined.push({
+          id: `ws-draft-${combined.length + 1}`,
+          questionNumber: combined.length + 1,
+          questionPreview: currentQuestion.question,
+          examinerText: currentQuestion.question,
+          studentText: cleanDraft,
+          subjectName: currentQuestion.subjectName || 'General',
+          category: currentQuestion.category || currentQuestion.topic || 'General',
+          sourceLabel: 'Live AI Examiner',
+          expectedAnswer: localEval.expected_answer || '',
+          score: Number(localEval.score ?? 0),
+          maxScore: Number(localEval.max_score ?? 10),
+          verdict: localEval.verdict || (localEval.is_correct ? 'correct' : 'incorrect'),
+          isCorrect: Boolean(localEval.is_correct),
+          feedback: localEval.feedback || '',
+          strengths: localEval.strengths || [],
+          areasToImprove: localEval.areas_to_improve || [],
+          missingConcepts: localEval.missing_concepts || [],
+          evaluation: localEval,
+        })
+      }
+
+      setWsEvaluating(false)
+      setWsStatusHint('')
+      if (onCompleteRef.current) {
+        onCompleteRef.current(combined, { alreadyPersisted: false })
+      } else {
+        await syncStandaloneProgress(combined, { alreadyPersisted: false })
+        setStandaloneSummary(combined)
+      }
+    } finally {
+      setWsEvaluating(false)
+      setWsStatusHint('')
+    }
+  }
+
+  useEffect(() => {
+    fallbackEndRef.current = fallbackEndVivaSession
+  })
+
+  const endWsViva = () => {
+    if (isSubmitting || wsEvaluating || wsEndingRef.current || wsFinalizedRef.current) {
+      return
+    }
+    stopRecognitionSilently()
+    stopAudioPlayback()
+    setVoiceError('')
+
+    const draftText = latestAnswerRef.current.trim()
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsEndingRef.current = true
+      setWsEvaluating(true)
+      setWsStatusHint('Ending Viva session & grading completed answers...')
+      try {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'end',
+            draft_answer: draftText || undefined,
+          })
+        )
+        endFallbackTimerRef.current = window.setTimeout(() => {
+          fallbackEndVivaSession(draftText)
+        }, 5000)
+        return
+      } catch {
+        // Fall through to HTTP/local termination if ws.send fails
+      }
+    }
+
+    fallbackEndVivaSession(draftText)
   }
 
   const resetCurrentAnswer = () => {
@@ -769,7 +1508,7 @@ export default function VivaRoom({
 
       let evaluations = null
       try {
-        const response = await fetch(`${FASTAPI_URL}/api/v1/viva/evaluate-batch`, {
+        const response = await authFetch(`${FASTAPI_URL}/api/v1/viva/evaluate-batch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -825,73 +1564,6 @@ export default function VivaRoom({
           evaluation,
         }
       })
-
-      const syncStandaloneProgress = async (entries) => {
-        if (!effectiveStudentId) {
-          setStandaloneSyncStatus('unauthenticated')
-          return
-        }
-
-        const completedAtMs = Date.now()
-        const startedAtMs = Math.max(0, completedAtMs - internalSeconds * 1000)
-        const primaryTopic =
-          entries[0]?.subjectName || entries[0]?.category || 'Viva Practice'
-
-        let sessionSaved
-        try {
-          const completeResp = await fetch(`${FASTAPI_URL}/api/v1/viva/complete`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              student_id: effectiveStudentId,
-              topic: primaryTopic,
-              started_at_ms: startedAtMs,
-              completed_at_ms: completedAtMs,
-              exchanges: entries.map((item) => ({
-                question_number: item.questionNumber,
-                question: item.examinerText,
-                answer: item.studentText,
-                topic: item.category,
-                subject: item.subjectName,
-                expected_answer: item.expectedAnswer,
-                evaluation: item.evaluation,
-              })),
-            }),
-          })
-          sessionSaved = completeResp.ok
-        } catch {
-          sessionSaved = false
-        }
-
-        let masterySavedCount = 0
-        for (const item of entries) {
-          try {
-            const masteryResp = await fetch(`${FASTAPI_URL}/api/v1/mastery/update`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                student_id: effectiveStudentId,
-                subject: item.subjectName || 'General',
-                topic: item.category || 'General',
-                is_correct: Boolean(item.isCorrect),
-              }),
-            })
-            if (masteryResp.ok) {
-              masterySavedCount += 1
-            }
-          } catch {
-            // Continue updating remaining topics if a single item fails
-          }
-        }
-
-        if (sessionSaved && masterySavedCount > 0) {
-          setStandaloneSyncStatus('saved')
-        } else if (sessionSaved || masterySavedCount > 0) {
-          setStandaloneSyncStatus('partial')
-        } else {
-          setStandaloneSyncStatus('error')
-        }
-      }
 
       if (onComplete) {
         onComplete(gradedTranscript)
@@ -1003,9 +1675,21 @@ export default function VivaRoom({
     )
   }
 
-  const progress = questions.length ? ((currentIndex + 1) / questions.length) * 100 : 0
+  const displayQuestionNum = isWsLive
+    ? liveSession.currentNumber || 1
+    : currentIndex + 1
+  const displayTotalQuestions = isWsLive
+    ? liveSession.maxQuestions || questions.length
+    : questions.length
+  const displayAnsweredCount = isWsLive
+    ? wsAnsweredCount
+    : answeredCount
+  const progress = displayTotalQuestions
+    ? (displayQuestionNum / displayTotalQuestions) * 100
+    : 0
   const timerText = elapsedLabel ?? formatTimer(internalSeconds)
-  const isLastQuestion = currentIndex >= questions.length - 1
+  const isLastQuestion = displayQuestionNum >= displayTotalQuestions
+  const busyEvaluating = isSubmitting || wsEvaluating
 
   const isStandalone = !onComplete
 
@@ -1022,26 +1706,35 @@ export default function VivaRoom({
             className="text-uppercase small mb-2"
             style={{ letterSpacing: '0.16em', color: '#7dd3fc' }}
           >
-            Viva Mode · Oral Exam Simulator
+            {isWsLive
+              ? 'Viva Mode · Live Adaptive AI Examiner'
+              : 'Viva Mode · Oral Exam Simulator'}
           </div>
           <h2 className="m-0 fw-semibold" style={{ fontSize: 34, color: '#f8fafc' }}>
-            Question {currentIndex + 1} of {questions.length}
+            Question {displayQuestionNum} of {displayTotalQuestions}
           </h2>
         </div>
 
         <div className="d-flex flex-column align-items-lg-end gap-2">
           <div className="d-flex flex-wrap gap-2">
+            {isWsLive ? (
+              <Badge bg="success" className="rounded-pill px-3 py-2 d-flex align-items-center">
+                Live WebSocket Session
+              </Badge>
+            ) : null}
             <Badge bg="" className="summary-badge rounded-pill px-3 py-2">
               <i className="bi bi-clock me-2" style={{ color: '#94a3b8' }} />
               {timerText}
             </Badge>
             <Badge bg="" className="summary-badge rounded-pill px-3 py-2">
               <i className="bi bi-mic-fill me-2" style={{ color: '#38bdf8' }} />
-              {answeredCount} of {questions.length} answered
+              {displayAnsweredCount} of {displayTotalQuestions} answered
             </Badge>
           </div>
           <div style={{ color: '#94a3b8', fontSize: 13 }}>
-            Speak or type each answer — results &amp; feedback appear at the end like Quiz Mode
+            {isWsLive
+              ? 'Live adaptive follow-up mode — each spoken/typed answer shapes the next question'
+              : 'Speak or type each answer — results & feedback appear at the end like Quiz Mode'}
           </div>
         </div>
       </div>
@@ -1061,34 +1754,76 @@ export default function VivaRoom({
           </div>
 
           <div className="d-flex flex-wrap gap-2">
-            {questions.map((q, idx) => {
-              const hasAns =
-                idx === currentIndex
-                  ? Boolean(liveAnswer.trim())
-                  : Boolean(answersByIndex[idx])
-              return (
-                <button
-                  key={q.id || idx}
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => {
-                    if (idx === currentIndex) return
-                    const updatedMap = persistDraftForIndex(currentIndex, latestAnswerRef.current)
-                    switchToQuestion(idx, updatedMap)
-                  }}
-                  className={`vr-q-pill ${
-                    idx === currentIndex ? 'active' : hasAns ? 'answered' : ''
-                  }`}
-                >
-                  Q{idx + 1}
-                  {hasAns && idx !== currentIndex ? (
-                    <i className="bi bi-check2" aria-hidden="true" />
-                  ) : null}
-                </button>
-              )
-            })}
+            {isWsLive
+              ? Array.from({ length: displayTotalQuestions }, (_, idx) => {
+                  const qNum = idx + 1
+                  const isActive = qNum === displayQuestionNum
+                  const isDone = qNum < displayQuestionNum
+                  return (
+                    <span
+                      key={`ws-pill-${qNum}`}
+                      className={`vr-q-pill ${
+                        isActive ? 'active' : isDone ? 'answered' : ''
+                      }`}
+                    >
+                      Q{qNum}
+                      {isDone ? <i className="bi bi-check2" aria-hidden="true" /> : null}
+                    </span>
+                  )
+                })
+              : questions.map((q, idx) => {
+                  const hasAns =
+                    idx === currentIndex
+                      ? Boolean(liveAnswer.trim())
+                      : Boolean(answersByIndex[idx])
+                  return (
+                    <button
+                      key={q.id || idx}
+                      type="button"
+                      disabled={busyEvaluating}
+                      onClick={() => {
+                        if (idx === currentIndex) return
+                        const updatedMap = persistDraftForIndex(currentIndex, latestAnswerRef.current)
+                        switchToQuestion(idx, updatedMap)
+                      }}
+                      className={`vr-q-pill ${
+                        idx === currentIndex ? 'active' : hasAns ? 'answered' : ''
+                      }`}
+                    >
+                      Q{idx + 1}
+                      {hasAns && idx !== currentIndex ? (
+                        <i className="bi bi-check2" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  )
+                })}
           </div>
         </div>
+
+        {wsLastFeedback ? (
+          <div
+            className="mb-3 p-3 rounded-4"
+            style={{
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.28)',
+              color: '#e2e8f0',
+              fontSize: 13.5,
+            }}
+          >
+            <div className="fw-semibold mb-1" style={{ color: '#7dd3fc' }}>
+              Previous Answer (Q{wsLastFeedback.questionNumber}):{' '}
+              {wsLastFeedback.score}/{wsLastFeedback.maxScore} · {wsLastFeedback.verdict}
+            </div>
+            {wsLastFeedback.feedback ? <div>{wsLastFeedback.feedback}</div> : null}
+          </div>
+        ) : null}
+
+        {wsStatusHint ? (
+          <div className="mb-3 text-info small d-flex align-items-center gap-2">
+            <Spinner animation="border" size="sm" />
+            <span>{wsStatusHint}</span>
+          </div>
+        ) : null}
 
         <ProgressBar
           now={progress}
@@ -1307,7 +2042,7 @@ export default function VivaRoom({
             type="button"
             variant="outline-secondary"
             onClick={handlePreviousQuestion}
-            disabled={currentIndex === 0 || isSubmitting}
+            disabled={isWsLive || currentIndex === 0 || busyEvaluating}
             style={{ minWidth: 132, minHeight: 46 }}
           >
             <i className="bi bi-arrow-left me-2" />
@@ -1315,64 +2050,108 @@ export default function VivaRoom({
           </Button>
 
           <div style={{ color: '#8a94a6', textAlign: 'center' }}>
-            {answeredCount} of {questions.length} answered · {timerText} elapsed
+            {displayAnsweredCount} of {displayTotalQuestions} answered · {timerText} elapsed
           </div>
 
           <div className="d-flex flex-wrap gap-2 justify-content-end">
-            {!isLastQuestion ? (
-              <Button
-                type="button"
-                variant="primary"
-                onClick={handleNextQuestion}
-                disabled={isSubmitting}
-                style={{ minWidth: 150, minHeight: 46 }}
-              >
-                Next Question
-                <i className="bi bi-arrow-right ms-2" />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="success"
-                onClick={finishAndGradeViva}
-                disabled={isSubmitting}
-                style={{ minWidth: 180, minHeight: 46 }}
-              >
-                {isSubmitting ? (
-                  <>
-                    <Spinner as="span" animation="border" size="sm" className="me-2" />
-                    Evaluating Viva...
-                  </>
-                ) : (
-                  <>
-                    <i className="bi bi-check-circle me-2" />
-                    Submit Viva
-                  </>
-                )}
-              </Button>
-            )}
+            {isWsLive ? (
+              <>
+                <Button
+                  type="button"
+                  variant={isLastQuestion ? 'success' : 'primary'}
+                  onClick={submitWsAnswer}
+                  disabled={busyEvaluating}
+                  style={{ minWidth: 185, minHeight: 46 }}
+                >
+                  {busyEvaluating ? (
+                    <>
+                      <Spinner as="span" animation="border" size="sm" className="me-2" />
+                      Evaluating...
+                    </>
+                  ) : isLastQuestion ? (
+                    <>
+                      <i className="bi bi-check-circle me-2" />
+                      Submit Final Answer
+                    </>
+                  ) : (
+                    <>
+                      Submit &amp; Follow Up
+                      <i className="bi bi-arrow-right ms-2" />
+                    </>
+                  )}
+                </Button>
 
-            {!isLastQuestion ? (
-              <Button
-                type="button"
-                variant="outline-danger"
-                onClick={finishAndGradeViva}
-                disabled={isSubmitting}
-                style={{ minHeight: 46 }}
-              >
-                {isSubmitting ? (
-                  <>
-                    <Spinner as="span" animation="border" size="sm" className="me-2" />
-                    Evaluating...
-                  </>
-                ) : (
-                  <>
+                {!isLastQuestion ? (
+                  <Button
+                    type="button"
+                    variant="outline-danger"
+                    onClick={endWsViva}
+                    disabled={busyEvaluating}
+                    style={{ minHeight: 46 }}
+                  >
                     <i className="bi bi-stop-circle me-2" />
                     End Viva
-                  </>
+                  </Button>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {!isLastQuestion ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={handleNextQuestion}
+                    disabled={busyEvaluating}
+                    style={{ minWidth: 150, minHeight: 46 }}
+                  >
+                    Next Question
+                    <i className="bi bi-arrow-right ms-2" />
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="success"
+                    onClick={finishAndGradeViva}
+                    disabled={busyEvaluating}
+                    style={{ minWidth: 180, minHeight: 46 }}
+                  >
+                    {busyEvaluating ? (
+                      <>
+                        <Spinner as="span" animation="border" size="sm" className="me-2" />
+                        Evaluating Viva...
+                      </>
+                    ) : (
+                      <>
+                        <i className="bi bi-check-circle me-2" />
+                        Submit Viva
+                      </>
+                    )}
+                  </Button>
                 )}
-              </Button>
-            ) : null}
+
+                {!isLastQuestion ? (
+                  <Button
+                    type="button"
+                    variant="outline-danger"
+                    onClick={finishAndGradeViva}
+                    disabled={busyEvaluating}
+                    style={{ minHeight: 46 }}
+                  >
+                    {busyEvaluating ? (
+                      <>
+                        <Spinner as="span" animation="border" size="sm" className="me-2" />
+                        Evaluating...
+                      </>
+                    ) : (
+                      <>
+                        <i className="bi bi-stop-circle me-2" />
+                        End Viva
+                      </>
+                    )}
+                  </Button>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       </Card>

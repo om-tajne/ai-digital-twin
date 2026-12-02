@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import router as api_router
 from app.routes.viva_routes import router as viva_router
+from app.services.auth_service import get_current_student
 from app.services.llm_service import LLMService
 from app.services.question_pool_service import (
     adapt_question_for_viva,
@@ -21,7 +22,7 @@ from app.services.viva_service import VivaService
 from database.session import get_db
 
 
-def _make_test_client(db_mock=None):
+def _make_test_client(db_mock=None, student_id=None):
     test_app = FastAPI()
     test_app.include_router(api_router, prefix="/api/v1")
     test_app.include_router(viva_router, prefix="/api/v1")
@@ -29,7 +30,17 @@ def _make_test_client(db_mock=None):
     def _override_get_db():
         yield db_mock if db_mock is not None else MagicMock()
 
+    auth_uuid = uuid.UUID(student_id) if student_id else uuid.uuid4()
+
+    def _override_get_current_student():
+        return SimpleNamespace(
+            student_id=auth_uuid,
+            email="viva_test@example.com",
+            full_name="Viva Test Student",
+        )
+
     test_app.dependency_overrides[get_db] = _override_get_db
+    test_app.dependency_overrides[get_current_student] = _override_get_current_student
     return TestClient(test_app)
 
 
@@ -318,7 +329,7 @@ def test_generate_test_viva_mode_fast_path():
     mock_db.query.return_value.filter.return_value.first.return_value = fake_student
     mock_db.query.return_value.filter.return_value.all.return_value = [fake_doc]
 
-    client = _make_test_client(db_mock=mock_db)
+    client = _make_test_client(db_mock=mock_db, student_id=student_id)
 
     with patch("app.services.question_pool_service.get_cached_pool", return_value=[]):
         resp = client.post(
@@ -368,7 +379,7 @@ def test_viva_student_stats_endpoint():
         .all.return_value
     ) = [session_row]
 
-    client = _make_test_client(db_mock=mock_db)
+    client = _make_test_client(db_mock=mock_db, student_id=student_id)
     resp = client.get(f"/api/v1/viva/student/{student_id}/stats")
     assert resp.status_code == 200
     body = resp.json()
@@ -378,3 +389,78 @@ def test_viva_student_stats_endpoint():
     assert len(body["recent_sessions"]) == 1
     assert body["recent_sessions"][0]["topic"] == "Operating Systems"
     assert body["recent_sessions"][0]["average_score"] == 8.0
+
+
+def test_viva_ws_early_end_with_zero_attempts_and_draft_answer():
+    from app.services.auth_service import create_student_token
+    from app.routes.viva_routes import create_session, viva_sessions
+
+    svc = VivaService()
+    svc.llm = SimpleNamespace()
+    student_id = str(uuid.uuid4())
+    token = create_student_token(student_id, "early_end@example.com")
+    client = _make_test_client(student_id=student_id)
+
+    # 1. Early end with 0 answers on Q1 ("end" message) should close cleanly without DB persistence
+    session_zero = create_session(
+        student_id=student_id,
+        context="Dual mode operations use a mode bit: 0 for kernel mode, 1 for user mode.",
+        max_questions=5,
+        topic="Operating Systems",
+    )
+    session_zero["question_number"] = 1
+    session_zero["current_question"] = "What does the mode bit indicate?"
+    session_zero["current_topic"] = "Dual Mode Operations"
+
+    # 2. Early end with "end_viva" + unsent draft answer should grade the draft & end cleanly
+    session_draft = create_session(
+        student_id=student_id,
+        context="Dual mode operations use a mode bit: 0 for kernel mode, 1 for user mode.",
+        max_questions=5,
+        topic="Operating Systems",
+    )
+    session_draft["question_number"] = 1
+    session_draft["current_question"] = "What does the mode bit indicate?"
+    session_draft["current_topic"] = "Dual Mode Operations"
+
+    try:
+        with patch("app.routes.viva_routes.get_viva_service", return_value=svc), patch(
+            "app.routes.viva_routes.attach_tts",
+            side_effect=lambda payload, _text: payload,
+        ), patch("app.routes.viva_routes.persist_viva_session_to_db") as mock_persist:
+            with client.websocket_connect(
+                f"/api/v1/viva/ws/{session_zero['session_id']}?token={token}"
+            ) as ws:
+                conn_msg = ws.receive_json()
+                assert conn_msg["type"] == "connection"
+                q_msg = ws.receive_json()
+                assert q_msg["type"] == "question"
+
+                ws.send_json({"type": "end"})
+                ended_msg = ws.receive_json()
+                assert ended_msg["type"] == "session_ended"
+                assert ended_msg["transcript"] == []
+                assert ended_msg["persisted"] is False
+                assert ended_msg["summary"]["total_questions"] == 0
+                assert ended_msg["summary"]["performance_label"] == "No Attempts"
+
+            with client.websocket_connect(
+                f"/api/v1/viva/ws/{session_draft['session_id']}?token={token}"
+            ) as ws2:
+                assert ws2.receive_json()["type"] == "connection"
+                assert ws2.receive_json()["type"] == "question"
+
+                ws2.send_json(
+                    {
+                        "type": "end_viva",
+                        "draft_answer": "Mode bit 0 indicates kernel mode and 1 indicates user mode.",
+                    }
+                )
+                ended_draft = ws2.receive_json()
+                assert ended_draft["type"] == "session_ended"
+                assert len(ended_draft["transcript"]) == 1
+                assert ended_draft["summary"]["total_questions"] == 1
+                assert mock_persist.call_count == 2
+    finally:
+        viva_sessions.pop(session_zero["session_id"], None)
+        viva_sessions.pop(session_draft["session_id"], None)

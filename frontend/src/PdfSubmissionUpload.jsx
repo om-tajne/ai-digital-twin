@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { FileText, Upload, X, CheckCircle2, AlertCircle, Paperclip } from "lucide-react";
 import { uploadPdfDocument, getTaskStatus } from "./services/api";
 

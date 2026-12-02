@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FASTAPI_API_URL } from "../config";
+import { authFetch, clearStudentSession } from "../utils/authFetch";
 
 const API_BASE_URL = FASTAPI_API_URL;
 
@@ -138,8 +139,10 @@ export default function StudyPlanner() {
   });
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [maxDailyMinutes, setMaxDailyMinutes] = useState(60);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(Boolean(studentId));
+  const [error, setError] = useState(
+    studentId ? "" : "Student ID not found. Please log in again."
+  );
   const [actionError, setActionError] = useState("");
   const [busyTask, setBusyTask] = useState(null);
   const [showInfo, setShowInfo] = useState(false);
@@ -148,7 +151,44 @@ export default function StudyPlanner() {
   // LOAD PLAN
   // ------------------------------------------------------------
 
-  const fetchPlan = async () => {
+  const loadPlanData = useCallback(async (id) => {
+    const response = await authFetch(`${API_BASE_URL}/revision/${id}/plan`);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error("Revision plan API error:", response.status, errorText);
+
+      // Saved login points to a student this server doesn't know or expired token
+      if (response.status === 401 || response.status === 404 || response.status === 400) {
+        clearStudentSession();
+        window.location.href = "/login";
+        return null;
+      }
+
+      let detail = "";
+      try {
+        detail = JSON.parse(errorText)?.detail || "";
+      } catch {
+        /* not JSON */
+      }
+      const serverError = new Error(detail || `Server error ${response.status}`);
+      serverError.status = response.status;
+      throw serverError;
+    }
+
+    const data = await response.json();
+    return {
+      maxDailyMinutes:
+        data.max_daily_minutes !== undefined ? Number(data.max_daily_minutes) : null,
+      plan: {
+        todayTasks: (data.today_tasks || []).map(normalizeTask),
+        completedToday: (data.completed_today || []).map(normalizeTask),
+        allTasks: (data.all_tasks || []).map(normalizeTask),
+      },
+    };
+  }, []);
+
+  const fetchPlan = useCallback(async () => {
     if (!studentId) {
       setError("Student ID not found. Please log in again.");
       setLoading(false);
@@ -159,43 +199,12 @@ export default function StudyPlanner() {
     setError("");
 
     try {
-      const response = await fetch(`${API_BASE_URL}/revision/${studentId}/plan`);
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("Revision plan API error:", response.status, errorText);
-
-        // Saved login points to a student this server doesn't know
-        // (e.g. the database was recreated): sign out and log in again.
-        if (response.status === 404 || response.status === 400) {
-          localStorage.removeItem("user");
-          localStorage.removeItem("student_id");
-          window.location.href = "/login";
-          return;
-        }
-
-        let detail = "";
-        try {
-          detail = JSON.parse(errorText)?.detail || "";
-        } catch {
-          /* not JSON */
-        }
-        const serverError = new Error(detail || `Server error ${response.status}`);
-        serverError.status = response.status;
-        throw serverError;
+      const result = await loadPlanData(studentId);
+      if (!result) return;
+      if (result.maxDailyMinutes !== null) {
+        setMaxDailyMinutes(result.maxDailyMinutes);
       }
-
-      const data = await response.json();
-
-      if (data.max_daily_minutes !== undefined) {
-        setMaxDailyMinutes(Number(data.max_daily_minutes));
-      }
-
-      setPlan({
-        todayTasks: (data.today_tasks || []).map(normalizeTask),
-        completedToday: (data.completed_today || []).map(normalizeTask),
-        allTasks: (data.all_tasks || []).map(normalizeTask),
-      });
+      setPlan(result.plan);
     } catch (err) {
       console.error("Revision planner fetch error:", err);
 
@@ -207,12 +216,37 @@ export default function StudyPlanner() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId, loadPlanData]);
 
   useEffect(() => {
-    fetchPlan();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studentId]);
+    if (!studentId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await loadPlanData(studentId);
+        if (!result || cancelled) return;
+        if (result.maxDailyMinutes !== null) {
+          setMaxDailyMinutes(result.maxDailyMinutes);
+        }
+        setPlan(result.plan);
+        setError("");
+      } catch (err) {
+        console.error("Revision planner fetch error:", err);
+        if (!cancelled) {
+          setError(
+            err.status
+              ? `The server could not build your study plan (${String(err.message).slice(0, 160)}). Check the FastAPI terminal for details.`
+              : `Cannot reach the backend at ${API_BASE_URL}. Make sure FastAPI is running (npm start).`
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, loadPlanData]);
 
   // ------------------------------------------------------------
   // DERIVED DATA
@@ -285,7 +319,7 @@ export default function StudyPlanner() {
     setActionError("");
 
     try {
-      const response = await fetch(`${API_BASE_URL}/revision/${studentId}/review`, {
+      const response = await authFetch(`${API_BASE_URL}/revision/${studentId}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -315,7 +349,7 @@ export default function StudyPlanner() {
     setActionError("");
 
     try {
-      const response = await fetch(`${API_BASE_URL}/revision/${studentId}/settings`, {
+      const response = await authFetch(`${API_BASE_URL}/revision/${studentId}/settings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ max_daily_minutes: minutes }),

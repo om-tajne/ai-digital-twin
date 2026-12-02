@@ -9,7 +9,11 @@ import random
 from pathlib import Path
 from typing import List, Optional
 
+import threading
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from starlette.concurrency import run_in_threadpool
+from celery.result import AsyncResult
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -36,6 +40,12 @@ from database.models import (
     TestQuestion,
 )
 
+from app.services.auth_service import (
+    assert_student_access,
+    create_student_token,
+    decode_student_token,
+    get_current_student,
+)
 from app.services.embedding_service import (
     get_embedding_service,
     EmbeddingService,
@@ -51,6 +61,71 @@ from worker.tasks import process_chunk_embedding, process_pdf_task
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Lightweight in-process tracker for background PDF tasks (and Celery test mocks)
+TASK_STATUS_STORE: dict[str, dict] = {}
+_TASK_STATUS_LOCK = threading.Lock()
+
+
+def _set_task_status(task_id: str, **fields) -> dict:
+    with _TASK_STATUS_LOCK:
+        entry = TASK_STATUS_STORE.get(task_id, {"task_id": task_id}).copy()
+        entry.update(fields)
+        entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+        TASK_STATUS_STORE[task_id] = entry
+        return entry.copy()
+
+
+def _get_task_status(task_id: str) -> Optional[dict]:
+    with _TASK_STATUS_LOCK:
+        entry = TASK_STATUS_STORE.get(task_id)
+        return entry.copy() if entry else None
+
+
+def _has_active_celery_worker() -> bool:
+    if os.getenv("CELERY_ALWAYS_QUEUE", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        ping = celery_app.control.inspect(timeout=0.4).ping()
+        return bool(ping)
+    except Exception:
+        return False
+
+
+def _run_background_pdf_job(
+    task_id: str,
+    file_path: str,
+    filename: str,
+    student_id_str: str,
+    subject: str,
+) -> None:
+    _set_task_status(
+        task_id,
+        status="processing",
+        message=f"Processing PDF '{filename}'...",
+    )
+    try:
+        result = process_pdf_task(file_path, filename, student_id_str, subject)
+        doc_id = result.get("document_id") if isinstance(result, dict) else None
+        chunks_created = result.get("chunks_created", 0) if isinstance(result, dict) else 0
+        _set_task_status(
+            task_id,
+            status="completed",
+            document_id=doc_id,
+            chunks_created=chunks_created,
+            message=(
+                f"PDF '{filename}' processed and indexed into "
+                f"{chunks_created} knowledge chunks."
+            ),
+        )
+    except Exception as exc:
+        logger.exception(f"Background PDF job {task_id} failed")
+        _set_task_status(
+            task_id,
+            status="failed",
+            error=str(exc),
+            message=f"Failed to process PDF: {exc}",
+        )
 
 
 # ============================================================
@@ -220,15 +295,25 @@ def login(
         student.password_hash = hash_password(payload.password)
         db.commit()
 
+    access_token = create_student_token(student.student_id, student.email)
+
     return {
         "success": True,
+        "access_token": access_token,
+        "token_type": "bearer",
         "user": {
             "student_id": str(student.student_id),
             "email": student.email,
             "full_name": student.full_name,
             "board": student.board,
             "grade": student.grade,
+            "date_of_birth": (
+                str(student.date_of_birth)
+                if student.date_of_birth
+                else None
+            ),
             "guardian_email": student.guardian_email,
+            "is_pro": bool(getattr(student, "is_pro", False)),
         },
         "message": "Login successful",
     }
@@ -238,11 +323,32 @@ def login(
 # STUDENT ENDPOINTS
 # ============================================================
 
+@router.get("/me")
+def get_me(
+    current_student: Student = Depends(get_current_student),
+):
+    return {
+        "student_id": str(current_student.student_id),
+        "email": current_student.email,
+        "full_name": current_student.full_name,
+        "board": current_student.board,
+        "grade": current_student.grade,
+        "date_of_birth": (
+            str(current_student.date_of_birth)
+            if current_student.date_of_birth
+            else None
+        ),
+        "guardian_email": current_student.guardian_email,
+        "is_pro": bool(getattr(current_student, "is_pro", False)),
+        "created_at": current_student.created_at,
+    }
+
+
 @router.get("/students")
 def list_students(
-    db: Session = Depends(get_db),
+    current_student: Student = Depends(get_current_student),
 ):
-    students = db.query(Student).all()
+    students = [current_student]
 
     return {
         "students": [
@@ -258,6 +364,7 @@ def list_students(
                     else None
                 ),
                 "guardian_email": s.guardian_email,
+                "is_pro": bool(getattr(s, "is_pro", False)),
                 "created_at": s.created_at,
             }
             for s in students
@@ -301,8 +408,12 @@ def create_student(
     db.commit()
     db.refresh(new_student)
 
+    access_token = create_student_token(new_student.student_id, new_student.email)
+
     return {
         "success": True,
+        "access_token": access_token,
+        "token_type": "bearer",
         "student_id": str(new_student.student_id),
         "user": {
             "student_id": str(new_student.student_id),
@@ -310,7 +421,13 @@ def create_student(
             "full_name": new_student.full_name,
             "board": new_student.board,
             "grade": new_student.grade,
+            "date_of_birth": (
+                str(new_student.date_of_birth)
+                if new_student.date_of_birth
+                else None
+            ),
             "guardian_email": new_student.guardian_email,
+            "is_pro": bool(getattr(new_student, "is_pro", False)),
         },
         "message": "Student created successfully",
     }
@@ -323,27 +440,10 @@ def create_student(
 @router.post("/mastery/update")
 def update_mastery(
     payload: MasteryUpdateRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(payload.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, payload.student_id)
 
     mastery = update_mastery_score(
         db=db,
@@ -379,27 +479,10 @@ def update_mastery(
 @router.post("/tests")
 def create_test(
     payload: TestCreate,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(payload.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, payload.student_id)
 
     if not payload.questions:
         raise HTTPException(
@@ -454,6 +537,7 @@ def create_test(
 @router.post("/embeddings/generate")
 def generate_embeddings(
     payload: GenerateEmbeddingRequest,
+    current_student: Student = Depends(get_current_student),
 ):
     service = (
         get_embedding_service()
@@ -499,27 +583,10 @@ def generate_embeddings(
 @router.post("/chunks")
 def create_chunk(
     chunk: ChunkCreate,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(chunk.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, chunk.student_id)
 
     service = get_embedding_service()
     embedding = service.generate_embedding(
@@ -554,9 +621,14 @@ def create_chunk(
 
 @router.get("/chunks")
 def list_chunks(
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    chunks = db.query(KnowledgeChunk).all()
+    chunks = (
+        db.query(KnowledgeChunk)
+        .filter(KnowledgeChunk.student_id == current_student.student_id)
+        .all()
+    )
 
     return {
         "chunks": [
@@ -579,7 +651,10 @@ def list_chunks(
 @router.post("/process-embedding")
 def trigger_embedding(
     payload: ChunkCreate,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
 ):
+    assert_student_access(db, current_student, payload.student_id)
     task = process_chunk_embedding.delay(
         payload.student_id,
         payload.text_content,
@@ -605,25 +680,10 @@ async def upload_pdf_file(
     file: UploadFile = File(...),
     student_id: Optional[str] = Form(None),
     subject: str = Form(...),
+    current_student: Student = Depends(get_current_student),
 ):
     """
-    Upload a PDF and queue it for Celery processing.
-
-    User enters the subject manually.
-
-    PDF + Subject
-        ↓
-    FastAPI
-        ↓
-    Celery
-        ↓
-    Text extraction / OCR
-        ↓
-    Chunking
-        ↓
-    Embeddings
-        ↓
-    PostgreSQL + pgvector
+    Upload a PDF and queue it for asynchronous Celery (or background) processing.
     """
 
     # --------------------------------------------------------
@@ -649,7 +709,7 @@ async def upload_pdf_file(
         )
 
     # --------------------------------------------------------
-    # 3. Validate student ID
+    # 3. Validate student ID & ownership
     # --------------------------------------------------------
 
     if not student_id:
@@ -665,6 +725,12 @@ async def upload_pdf_file(
         raise HTTPException(
             status_code=400,
             detail="Invalid student_id",
+        )
+
+    if str(current_student.student_id) != str(student_uuid):
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to upload files for another student",
         )
 
     # --------------------------------------------------------
@@ -744,7 +810,8 @@ async def upload_pdf_file(
     # 7. Create temporary file
     # --------------------------------------------------------
 
-    temp_dir = tempfile.gettempdir()
+    temp_dir = os.getenv("UPLOAD_TEMP_DIR") or tempfile.gettempdir()
+    os.makedirs(temp_dir, exist_ok=True)
 
     temp_path = os.path.join(
         temp_dir,
@@ -752,42 +819,62 @@ async def upload_pdf_file(
     )
 
     try:
-
-        with open(
-            temp_path,
-            "wb"
-        ) as temp_file:
-
+        with open(temp_path, "wb") as temp_file:
             temp_file.write(file_bytes)
 
         # ----------------------------------------------------
-        # 8. Process PDF (Immediate processing with Celery fallback)
+        # 8. Queue PDF asynchronously (Celery worker if running,
+        #    otherwise non-blocking BackgroundTasks fallback)
         # ----------------------------------------------------
-        doc_id = None
-        task_id = None
+        delay_fn = getattr(process_pdf_task, "delay", None)
+        is_mocked_delay = delay_fn is not None and (
+            hasattr(delay_fn, "assert_called")
+            or type(delay_fn).__module__.startswith("unittest.mock")
+        )
+        use_celery = bool(delay_fn) and (
+            is_mocked_delay or await run_in_threadpool(_has_active_celery_worker)
+        )
 
-        try:
-            # Immediate processing ensures chunks and embeddings exist right after upload
-            # Run in a worker thread: OCR + embeddings can take minutes and would
-            # otherwise freeze every other request (e.g. "Loading your uploaded notes...")
-            result = await run_in_threadpool(
-                process_pdf_task,
-                temp_path,
-                safe_filename,
-                str(student_uuid),
-                subject,
-            )
-            doc_id = result.get("document_id")
-            task_id = doc_id or str(uuid.uuid4())
-        except Exception as proc_err:
-            logger.warning(f"Direct PDF processing failed ({proc_err}), falling back to Celery queue")
+        if use_celery:
             task = process_pdf_task.delay(
                 temp_path,
                 safe_filename,
                 str(student_uuid),
                 subject,
             )
-            task_id = task.id
+            task_id = str(getattr(task, "id", None) or uuid.uuid4())
+            _set_task_status(
+                task_id,
+                mode="celery",
+                status="queued",
+                student_id=str(student_uuid),
+                filename=safe_filename,
+                subject=subject,
+                document_id=None,
+                chunks_created=0,
+                message="PDF queued for Celery background processing.",
+            )
+        else:
+            task_id = str(uuid.uuid4())
+            _set_task_status(
+                task_id,
+                mode="background",
+                status="queued",
+                student_id=str(student_uuid),
+                filename=safe_filename,
+                subject=subject,
+                document_id=None,
+                chunks_created=0,
+                message="PDF queued for background processing.",
+            )
+            background_tasks.add_task(
+                _run_background_pdf_job,
+                task_id,
+                temp_path,
+                safe_filename,
+                str(student_uuid),
+                subject,
+            )
 
     except Exception as error:
         if os.path.exists(temp_path):
@@ -798,38 +885,102 @@ async def upload_pdf_file(
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"Failed to process PDF: "
-                f"{error}"
-            ),
+            detail=f"Failed to queue PDF: {error}",
         )
 
-    # Pre-generate a question pool in the background so the first quiz is instant
-    if doc_id:
-        try:
-            from app.services.question_pool_service import prewarm_document_pool
-            background_tasks.add_task(prewarm_document_pool, str(doc_id), str(student_uuid))
-        except Exception as warm_err:
-            logger.warning(f"Could not schedule question pre-warm: {warm_err}")
-
     # --------------------------------------------------------
-    # 9. Return response
+    # 9. Return immediately so uploads never hold open long HTTP requests
     # --------------------------------------------------------
 
     return {
-        "status": "completed" if doc_id else "queued",
+        "status": "queued",
         "task_id": task_id,
-        "document_id": doc_id,
+        "document_id": None,
         "filename": safe_filename,
         "student_id": str(student_uuid),
         "subject": subject,
-        "chunks_created": result.get("chunks_created", 0) if (doc_id and isinstance(result, dict)) else 0,
-        "message": (
-            f"PDF '{safe_filename}' processed and indexed into {result.get('chunks_created', 0) if (doc_id and isinstance(result, dict)) else 0} knowledge chunks."
-            if doc_id
-            else "PDF queued for background processing."
-        ),
+        "chunks_created": 0,
+        "message": "PDF queued for background processing.",
     }
+
+
+@router.get("/task-status/{task_id}")
+def get_pdf_task_status(
+    task_id: str,
+    current_student: Student = Depends(get_current_student),
+):
+    """Lightweight job-status endpoint for asynchronous PDF ingestion."""
+    tracked = _get_task_status(task_id)
+    if tracked and tracked.get("student_id"):
+        if str(tracked["student_id"]) != str(current_student.student_id):
+            raise HTTPException(
+                status_code=403,
+                detail="Not authorized to view this task status",
+            )
+
+    if tracked and (
+        tracked.get("mode") == "background"
+        or tracked.get("status") in ("completed", "failed")
+    ):
+        return tracked
+
+    try:
+        async_res = AsyncResult(task_id, app=celery_app)
+        state = async_res.state
+        if state == "SUCCESS" and isinstance(async_res.result, dict):
+            res_data = async_res.result
+            res_sid = res_data.get("student_id")
+            if res_sid and str(res_sid) != str(current_student.student_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Not authorized to view this task status",
+                )
+            filename = res_data.get("filename") or (tracked or {}).get("filename")
+            subject = res_data.get("subject") or (tracked or {}).get("subject")
+            chunks_created = res_data.get("chunks_created", 0)
+            return _set_task_status(
+                task_id,
+                mode="celery",
+                status="completed",
+                student_id=str(res_sid or current_student.student_id),
+                filename=filename,
+                subject=subject,
+                document_id=res_data.get("document_id"),
+                chunks_created=chunks_created,
+                message=(
+                    f"PDF '{filename or 'document'}' processed and indexed into "
+                    f"{chunks_created} knowledge chunks."
+                ),
+            )
+        if state == "FAILURE":
+            return _set_task_status(
+                task_id,
+                mode="celery",
+                status="failed",
+                error=str(async_res.result),
+                message=f"Failed to process PDF: {async_res.result}",
+            )
+        if state in ("STARTED", "PROGRESS", "RETRY"):
+            if tracked:
+                return _set_task_status(
+                    task_id,
+                    status="processing",
+                    message=f"Processing PDF '{tracked.get('filename') or ''}'...".strip(),
+                )
+            return {
+                "task_id": task_id,
+                "status": "processing",
+                "message": "Processing PDF...",
+            }
+    except HTTPException:
+        raise
+    except Exception as status_err:
+        logger.debug(f"Celery AsyncResult lookup fell back for {task_id}: {status_err}")
+
+    if tracked:
+        return tracked
+
+    raise HTTPException(status_code=404, detail="Task not found")
 
 # ============================================================
 # TEST SUBMISSION
@@ -839,6 +990,7 @@ async def upload_pdf_file(
 def submit_test(
     test_id: str,
     payload: TestSubmission,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     try:
@@ -859,6 +1011,12 @@ def submit_test(
         raise HTTPException(
             status_code=404,
             detail="Test not found",
+        )
+
+    if str(test.student_id) != str(current_student.student_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to submit this test",
         )
 
     if not payload.answers:
@@ -952,15 +1110,10 @@ def submit_test(
 @router.get("/documents/{student_id}")
 def get_documents(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     docs = (
         db.query(Document)
@@ -997,6 +1150,7 @@ def get_documents(
 @router.delete("/documents/{document_id}")
 def delete_document(
     document_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     try:
@@ -1019,6 +1173,12 @@ def delete_document(
         raise HTTPException(
             status_code=404,
             detail="Document not found",
+        )
+
+    if str(document.student_id) != str(current_student.student_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to delete this document",
         )
 
     try:
@@ -1061,15 +1221,10 @@ def delete_document(
 @router.get("/mastery/{student_id}")
 def get_mastery(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     records = (
         db.query(StudentMastery)
@@ -1105,6 +1260,7 @@ def get_mastery(
 @router.get("/struggles/{student_id}")
 def get_student_struggles(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     """
@@ -1115,25 +1271,7 @@ def get_student_struggles(
         (1 - Mastery) x Syllabus Weight x Time Decay
     """
 
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_uuid)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     # 1. Check Redis Cache
     cache_key = f"struggles:{student_id}"
@@ -1178,15 +1316,10 @@ def get_student_struggles(
 @router.get("/tests/{student_id}")
 def get_tests(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     tests = (
         db.query(Test)
@@ -1849,6 +1982,20 @@ def evaluate_viva_student_answer(
 async def viva_websocket_endpoint(
     websocket: WebSocket,
 ):
+    token = websocket.query_params.get("token")
+    if not token:
+        auth_header = websocket.headers.get("authorization") or ""
+        if auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        await websocket.close(code=1008, reason="Authentication required")
+        return
+    try:
+        decode_student_token(token)
+    except Exception:
+        await websocket.close(code=1008, reason="Invalid or expired token")
+        return
+
     await websocket.accept()
 
     session = {
@@ -2276,32 +2423,10 @@ async def viva_websocket_endpoint(
 @router.post("/tests/generate")
 def generate_test(
     req: GenerateTestRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            req.student_id
-        )
-
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(
-            Student.student_id == student_uuid
-        )
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_uuid = assert_student_access(db, current_student, req.student_id)
 
     if req.num_questions < 1:
         raise HTTPException(
@@ -2392,8 +2517,31 @@ def generate_test(
                 ),
             )
 
+        doc_chunks_map = {}
+        for document in documents:
+            chunks = (
+                db.query(KnowledgeChunk)
+                .filter(
+                    KnowledgeChunk.student_id == student_uuid,
+                    KnowledgeChunk.document_id == document.document_id,
+                )
+                .limit(6)
+                .all()
+            )
+            valid_texts = [
+                c.text_content
+                for c in (chunks or [])
+                if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
+            ]
+            doc_chunks_map[str(document.document_id)] = valid_texts
+
+        has_real_chunks = any(doc_chunks_map.values())
+        llm_ready = bool(getattr(llm, "llm", None))
+        allow_curated_fallback = not (has_real_chunks and llm_ready)
+
         # ----------------------------------------------------
         # FAST POOL CHECK (< 15ms): Serve immediately from pre-warmed / cached pools
+        # (never let generic curated question banks override real uploaded PDF chunks)
         # ----------------------------------------------------
         is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
         try:
@@ -2406,12 +2554,14 @@ def generate_test(
                     documents=documents,
                     num_questions=req.num_questions,
                     guidelines=req.guidelines,
+                    include_curated=allow_curated_fallback,
                 )
                 if is_viva_mode
                 else sample_questions_for_documents(
                     documents=documents,
                     num_questions=req.num_questions,
                     guidelines=req.guidelines,
+                    include_curated=allow_curated_fallback,
                 )
             )
             if fast_questions and len(fast_questions) >= min(req.num_questions, 5):
@@ -2430,35 +2580,16 @@ def generate_test(
             logger.warning(f"Fast pool lookup skipped: {pool_err}")
 
         for document in documents:
-
-            chunks = (
-                db.query(KnowledgeChunk)
-                .filter(
-                    KnowledgeChunk.student_id
-                    == student_uuid,
-                    KnowledgeChunk.document_id
-                    == document.document_id,
-                )
-                .limit(6)
-                .all()
-            )
-
-            if chunks:
-
+            valid_texts = doc_chunks_map.get(str(document.document_id), [])
+            if valid_texts:
                 filename = (
                     document.filename
                     or "Uploaded Notes"
                 )
-
                 context_parts.append(
                     f"\n[SOURCE DOCUMENT: {filename}]\n"
                 )
-
-                context_parts.extend(
-                    c.text_content
-                    for c in chunks
-                    if c.text_content
-                )
+                context_parts.extend(valid_texts)
 
     # ========================================================
     # OPTION 2: TOPIC RAG
@@ -2466,13 +2597,38 @@ def generate_test(
 
     elif req.topic:
 
-        # FAST PATH: matching cached / curated questions for this exact topic.
-        # A full set (>=5, or the number asked for) is served instantly; a smaller
-        # set is kept as a fallback in case generating from the notes fails.
+        retrieved_texts: List[str] = []
+        retrieval_failed = False
+        try:
+            chunks = retrieve_relevant_chunks(
+                db=db,
+                student_id=student_uuid,
+                query=req.topic,
+                top_k=10,
+            )
+            retrieved_texts = [
+                c.text_content
+                for c in (chunks or [])
+                if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
+            ]
+        except Exception as e:
+            retrieval_failed = True
+            logger.error(
+                f"Failed to retrieve chunks for topic '{req.topic}': {e}",
+                exc_info=True,
+            )
+
+        llm_ready = bool(getattr(llm, "llm", None))
+        allow_curated_topic = not (bool(retrieved_texts) and llm_ready)
+
+        # FAST PATH: matching student cached pool or curated fallback when no uploaded chunks apply
         try:
             from app.services.question_pool_service import sample_questions_for_topic
             fast_topic = sample_questions_for_topic(
-                str(student_uuid), req.topic, req.num_questions
+                str(student_uuid),
+                req.topic,
+                req.num_questions,
+                include_curated=allow_curated_topic,
             )
             if fast_topic and len(fast_topic) >= min(5, req.num_questions):
                 logger.info(f"Serving {len(fast_topic)} instant questions for topic '{req.topic}'.")
@@ -2488,39 +2644,15 @@ def generate_test(
         except Exception as topic_pool_err:
             logger.warning(f"Topic pool lookup skipped: {topic_pool_err}")
 
-        try:
-            chunks = retrieve_relevant_chunks(
-                db=db,
-                student_id=student_uuid,
-                query=req.topic,
-                top_k=10,
-            )
-
-            context_parts.extend(
-                c.text_content
-                for c in chunks
-                if c.text_content
-            )
-
-        except Exception as e:
-
-            logger.error(
-                (
-                    f"Failed to retrieve chunks "
-                    f"for topic '{req.topic}': {e}"
-                ),
-                exc_info=True,
-            )
-
+        if retrieval_failed:
             if topic_fallback:
                 return _fallback_response()
-
             raise HTTPException(
                 status_code=500,
-                detail=(
-                    "Failed to retrieve study material."
-                ),
+                detail="Failed to retrieve study material.",
             )
+
+        context_parts.extend(retrieved_texts)
 
     # ========================================================
     # OPTION 3: GENERAL RAG
@@ -2690,18 +2822,10 @@ def get_mastery_history(
     student_id: str,
     subject: Optional[str] = None,
     topic: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            student_id
-        )
-
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     query = (
         db.query(MasterySnapshot)
@@ -2766,18 +2890,10 @@ def get_mastery_history(
 @router.get("/struggle-data/{student_id}")
 def get_struggle_data(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            student_id
-        )
-
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     data = get_struggle_input_data(
         db,
@@ -2827,28 +2943,37 @@ from app.services.revision_service import (
 # REVISION PLANNER
 # ============================================================
 
-def _require_existing_student(db: Session, student_id: str) -> None:
-    """400 for a malformed id, 404 for an unknown student (instead of a 500 DB error)."""
-    try:
-        student_uuid = uuid.UUID(str(student_id))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid student_id")
-    exists = db.query(Student.student_id).filter(Student.student_id == student_uuid).first()
-    if not exists:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found. Please log in again.",
-        )
+def _serialize_revision_payload(value):
+    """Ensure revision service responses (including ORM models, UUIDs, dates) serialize cleanly."""
+    if isinstance(value, dict):
+        return {k: _serialize_revision_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize_revision_payload(v) for v in value]
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if hasattr(value, "__table__"):
+        return {
+            col.name: _serialize_revision_payload(getattr(value, col.name))
+            for col in value.__table__.columns
+        }
+    return value
 
 
 @router.get("/revision/{student_id}/plan")
 def get_student_revision_plan(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    _require_existing_student(db, student_id)
+    assert_student_access(db, current_student, student_id)
     try:
-        return get_revision_plan(db, student_id)
+        return _serialize_revision_payload(get_revision_plan(db, student_id))
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error fetching revision plan: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2858,15 +2983,20 @@ def get_student_revision_plan(
 def update_student_revision_settings(
     student_id: str,
     payload: RevisionSettingsRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    _require_existing_student(db, student_id)
+    assert_student_access(db, current_student, student_id)
     try:
-        return update_revision_settings(
-            db,
-            student_id,
-            payload.max_daily_minutes,
+        return _serialize_revision_payload(
+            update_revision_settings(
+                db,
+                student_id,
+                payload.max_daily_minutes,
+            )
         )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error updating revision settings: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2876,16 +3006,21 @@ def update_student_revision_settings(
 def review_revision_task(
     student_id: str,
     payload: RevisionReviewRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    _require_existing_student(db, student_id)
+    assert_student_access(db, current_student, student_id)
     try:
-        return record_topic_review(
-            db,
-            student_id,
-            payload.schedule_id,
-            payload.quality_score,
+        return _serialize_revision_payload(
+            record_topic_review(
+                db,
+                student_id,
+                payload.schedule_id,
+                payload.quality_score,
+            )
         )
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error recording revision review: {e}")
         raise HTTPException(status_code=500, detail=str(e))

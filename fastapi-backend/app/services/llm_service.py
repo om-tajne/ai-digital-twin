@@ -385,6 +385,7 @@ Each question object MUST contain:
 - "question_text"
 - "options"
 - "correct_answer"
+- "hint"
 - "explanation"
 - "source_citation"
 
@@ -402,6 +403,8 @@ Return exactly this structure:
     ],
     "correct_answer":
       "Simulation of human intelligence in machines",
+    "hint":
+      "Think about machines mimicking cognitive abilities like reasoning and learning.",
     "explanation":
       "AI refers to simulating human intelligence in machines.",
     "source_citation":
@@ -503,6 +506,11 @@ STUDY MATERIAL:
 
                     "correct_answer": str(
                         question["correct_answer"]
+                    ).strip(),
+
+                    "hint": str(
+                        question.get("hint")
+                        or f"Recall the key definition or mechanism of {str(question['topic']).strip()} from your notes ({str(question['source_citation']).strip()})."
                     ).strip(),
 
                     "explanation": str(

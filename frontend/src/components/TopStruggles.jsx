@@ -1,7 +1,8 @@
-import React, { useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
+import { authFetch } from "../utils/authFetch";
 
 const API_URL = FASTAPI_URL;
 
@@ -9,14 +10,33 @@ export default function TopStruggles({ studentId: propStudentId }) {
   const { user } = useContext(AuthContext);
   const navigate = useNavigate();
 
+  const studentId = propStudentId || user?.student_id || user?.id;
   const [struggles, setStruggles] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(studentId));
   const [error, setError] = useState("");
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
 
-  const studentId = propStudentId || user?.student_id || user?.id;
+  const loadStrugglesData = useCallback(async (id) => {
+    const response = await authFetch(`${API_URL}/api/v1/struggles/${id}`);
+    if (!response.ok) {
+      throw new Error(`Struggle API failed: ${response.status}`);
+    }
+    const data = await response.json();
+    const records = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.top_struggles)
+      ? data.top_struggles
+      : Array.isArray(data?.struggles)
+      ? data.struggles
+      : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.results)
+      ? data.results
+      : [];
+    return records.slice(0, 5);
+  }, []);
 
-  const fetchTopStruggles = async (isManualRefresh = false) => {
+  const fetchTopStruggles = async () => {
     if (!studentId) {
       setLoading(false);
       return;
@@ -26,27 +46,8 @@ export default function TopStruggles({ studentId: propStudentId }) {
     setError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/v1/struggles/${studentId}`);
-
-      if (!response.ok) {
-        throw new Error(`Struggle API failed: ${response.status}`);
-      }
-
-      const data = await response.json();
-
-      const records = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.top_struggles)
-        ? data.top_struggles
-        : Array.isArray(data?.struggles)
-        ? data.struggles
-        : Array.isArray(data?.data)
-        ? data.data
-        : Array.isArray(data?.results)
-        ? data.results
-        : [];
-
-      setStruggles(records.slice(0, 5));
+      const records = await loadStrugglesData(studentId);
+      setStruggles(records);
     } catch (err) {
       console.error("Failed to load struggles:", err);
       setError("Unable to load top struggles.");
@@ -57,8 +58,29 @@ export default function TopStruggles({ studentId: propStudentId }) {
   };
 
   useEffect(() => {
-    fetchTopStruggles();
-  }, [studentId]);
+    if (!studentId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const records = await loadStrugglesData(studentId);
+        if (!cancelled) {
+          setStruggles(records);
+          setError("");
+        }
+      } catch (err) {
+        console.error("Failed to load struggles:", err);
+        if (!cancelled) {
+          setError("Unable to load top struggles.");
+          setStruggles([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, loadStrugglesData]);
 
   const handlePracticeTopic = (item) => {
     const topic = item?.topic || "";

@@ -10,11 +10,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.auth_service import create_student_token
 from database.session import SessionLocal
 from database.models import Student, Document, KnowledgeChunk
 
 client = TestClient(app)
 API = "/api/v1"
+
+
+def _auth_headers(student_id: str, email: str = "rag_test@example.com") -> dict:
+    return {"Authorization": f"Bearer {create_student_token(student_id, email)}"}
 
 @pytest.fixture
 def db_session():
@@ -61,7 +66,7 @@ def test_create_chunk(student):
         "topic_tags": ["physics", "newton"]
     }
     
-    response = client.post(f"{API}/chunks", json=payload)
+    response = client.post(f"{API}/chunks", json=payload, headers=_auth_headers(student))
     assert response.status_code == 200, f"Error: {response.text}"
     data = response.json()
     assert "chunk_id" in data
@@ -71,14 +76,15 @@ def test_create_chunk(student):
 
 def test_list_chunks(student):
     # First create a chunk
+    headers = _auth_headers(student)
     payload = {
         "student_id": student,
         "text_content": "This is a test chunk for list endpoint.",
         "topic_tags": ["test"]
     }
-    client.post(f"{API}/chunks", json=payload)
+    client.post(f"{API}/chunks", json=payload, headers=headers)
     
-    response = client.get(f"{API}/chunks")
+    response = client.get(f"{API}/chunks", headers=headers)
     assert response.status_code == 200
     data = response.json()
     assert "chunks" in data
@@ -92,7 +98,7 @@ def test_trigger_embedding(mock_delay, student):
         "text_content": "Async embedding test.",
         "topic_tags": ["async"]
     }
-    response = client.post(f"{API}/process-embedding", json=payload)
+    response = client.post(f"{API}/process-embedding", json=payload, headers=_auth_headers(student))
     assert response.status_code == 200
     data = response.json()
     assert data["task_id"] == "fake-task-id"
@@ -111,13 +117,15 @@ def test_upload_pdf(mock_delay, student, tmp_path):
         response = client.post(
             f"{API}/upload-pdf",
             data={"student_id": student, "subject": "Math"},
-            files={"file": ("test.pdf", f, "application/pdf")}
+            files={"file": ("test.pdf", f, "application/pdf")},
+            headers=_auth_headers(student),
         )
         
     assert response.status_code == 200
     data = response.json()
     assert "task_id" in data
     assert data["subject"] == "Math"
+    mock_delay.assert_called_once()
 
 def test_upload_pdf_duplicate_returns_409(student, document, tmp_path):
     pdf_path = tmp_path / "test_doc.pdf"
@@ -127,7 +135,8 @@ def test_upload_pdf_duplicate_returns_409(student, document, tmp_path):
         response = client.post(
             f"{API}/upload-pdf",
             data={"student_id": student, "subject": "Physics"},
-            files={"file": ("test_doc.pdf", f, "application/pdf")}
+            files={"file": ("test_doc.pdf", f, "application/pdf")},
+            headers=_auth_headers(student),
         )
         
     assert response.status_code == 409
@@ -135,7 +144,7 @@ def test_upload_pdf_duplicate_returns_409(student, document, tmp_path):
     assert "has already been uploaded" in data["detail"]
 
 def test_get_documents(student, document):
-    response = client.get(f"{API}/documents/{student}")
+    response = client.get(f"{API}/documents/{student}", headers=_auth_headers(student))
     assert response.status_code == 200
     data = response.json()
     assert "documents" in data
@@ -144,11 +153,12 @@ def test_get_documents(student, document):
     assert data["documents"][0]["subject"] == "Physics"
 
 def test_delete_document(student, document):
-    response = client.delete(f"{API}/documents/{document}")
+    headers = _auth_headers(student)
+    response = client.delete(f"{API}/documents/{document}", headers=headers)
     assert response.status_code == 200
     
     # Verify deletion
-    response2 = client.get(f"{API}/documents/{student}")
+    response2 = client.get(f"{API}/documents/{student}", headers=headers)
     assert len(response2.json()["documents"]) == 0
 
 

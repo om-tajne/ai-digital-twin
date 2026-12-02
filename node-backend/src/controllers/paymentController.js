@@ -17,12 +17,20 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 // ============================================================
 const createOrder = async (req, res) => {
   try {
-    const { student_id } = req.body;
+    const requestedStudentId = req.body.student_id || req.user?.student_id;
+    const student_id = requestedStudentId;
 
     if (!student_id) {
       return res.status(400).json({
         success: false,
         message: 'student_id is required',
+      });
+    }
+
+    if (req.user?.student_id && String(req.user.student_id) !== String(student_id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: cannot create payment order for another student',
       });
     }
 
@@ -187,11 +195,33 @@ const verifyPayment = async (req, res) => {
       });
     }
 
+    const paidOrder = result.rows[0];
+    if (
+      req.user?.student_id &&
+      paidOrder.student_id &&
+      String(req.user.student_id) !== String(paidOrder.student_id)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: cannot verify another student\'s payment',
+      });
+    }
+
+    if (paidOrder.student_id) {
+      await db.query(
+        `UPDATE students
+         SET is_pro = TRUE
+         WHERE student_id = $1`,
+        [paidOrder.student_id]
+      );
+    }
+
     res.status(200).json({
       success: true,
       message: 'Payment verified and saved successfully',
       paymentId: razorpay_payment_id,
       orderId: razorpay_order_id,
+      is_pro: true,
     });
 
   } catch (error) {

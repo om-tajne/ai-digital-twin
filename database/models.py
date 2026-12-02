@@ -610,7 +610,7 @@ class RevisionSchedule(Base):
 
     student_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("students.student_id"),
+        ForeignKey("students.student_id", ondelete="CASCADE"),
         nullable=False,
         index=True
     )
@@ -662,7 +662,7 @@ class RevisionHistory(Base):
 
     schedule_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("revision_schedules.id"),
+        ForeignKey("revision_schedules.id", ondelete="CASCADE"),
         nullable=False,
         index=True
     )
