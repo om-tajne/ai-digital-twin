@@ -1,5 +1,5 @@
 
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Badge,
@@ -11,19 +11,41 @@ import {
 } from "react-bootstrap";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
+import { authFetch } from "../utils/authFetch";
 
 const API_URL = FASTAPI_URL;
 
 export default function StudentProfile() {
   const { user } = useContext(AuthContext);
 
+  const studentId = user?.student_id || user?.id;
   const [mastery, setMastery] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(studentId));
   const [error, setError] = useState("");
 
-  const studentId = user?.student_id || user?.id;
+  const loadMasteryData = useCallback(async (id) => {
+    const response = await authFetch(
+      `${API_URL}/api/v1/mastery/${id}`
+    );
 
-  const fetchMastery = async () => {
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch mastery data: ${response.status}`
+      );
+    }
+
+    const data = await response.json();
+
+    return Array.isArray(data)
+      ? data
+      : Array.isArray(data.mastery)
+      ? data.mastery
+      : Array.isArray(data.data)
+      ? data.data
+      : [];
+  }, []);
+
+  const fetchMastery = useCallback(async () => {
     if (!studentId) {
       setLoading(false);
       return;
@@ -32,27 +54,7 @@ export default function StudentProfile() {
     try {
       setLoading(true);
       setError("");
-
-      const response = await fetch(
-        `${API_URL}/api/v1/mastery/${studentId}`
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          `Failed to fetch mastery data: ${response.status}`
-        );
-      }
-
-      const data = await response.json();
-
-      const masteryData = Array.isArray(data)
-        ? data
-        : Array.isArray(data.mastery)
-        ? data.mastery
-        : Array.isArray(data.data)
-        ? data.data
-        : [];
-
+      const masteryData = await loadMasteryData(studentId);
       setMastery(masteryData);
     } catch (err) {
       console.error("Failed to fetch mastery:", err);
@@ -61,11 +63,32 @@ export default function StudentProfile() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId, loadMasteryData]);
 
   useEffect(() => {
-    fetchMastery();
-  }, [studentId]);
+    if (!studentId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const masteryData = await loadMasteryData(studentId);
+        if (!cancelled) {
+          setMastery(masteryData);
+          setError("");
+        }
+      } catch (err) {
+        console.error("Failed to fetch mastery:", err);
+        if (!cancelled) {
+          setError("Unable to load mastery data.");
+          setMastery([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, loadMasteryData]);
 
   useEffect(() => {
     const handleFocus = () => {
@@ -77,7 +100,7 @@ export default function StudentProfile() {
     return () => {
       window.removeEventListener("focus", handleFocus);
     };
-  }, [studentId]);
+  }, [fetchMastery]);
 
   const subjectSummary = useMemo(() => {
     const grouped = {};

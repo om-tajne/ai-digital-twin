@@ -50,6 +50,8 @@ def _make_guardian(db, email):
 
 def test_authorized_guardian_can_access_linked_student():
     db = SessionLocal()
+    guardian = None
+    student = None
     try:
         guardian_email = f"guardian_{uuid.uuid4()}@example.com"
         guardian = _make_guardian(db, guardian_email)
@@ -64,14 +66,18 @@ def test_authorized_guardian_can_access_linked_student():
         print("Authorized access test passed!")
     finally:
         db.rollback()
-        db.query(Student).filter(Student.full_name == "Test Student").delete()
-        db.query(Guardian).filter(Guardian.full_name == "Test Guardian").delete()
+        if student is not None:
+            db.query(Student).filter(Student.student_id == student.student_id).delete()
+        if guardian is not None:
+            db.query(Guardian).filter(Guardian.guardian_id == guardian.guardian_id).delete()
         db.commit()
         db.close()
 
 
 def test_unauthorized_guardian_is_denied_403():
     db = SessionLocal()
+    guardian = None
+    student = None
     try:
         guardian_email = f"guardian_{uuid.uuid4()}@example.com"
         other_guardian_email = f"other_{uuid.uuid4()}@example.com"
@@ -86,8 +92,10 @@ def test_unauthorized_guardian_is_denied_403():
         print("Unauthorized access correctly denied (403)!")
     finally:
         db.rollback()
-        db.query(Student).filter(Student.full_name == "Test Student").delete()
-        db.query(Guardian).filter(Guardian.full_name == "Test Guardian").delete()
+        if student is not None:
+            db.query(Student).filter(Student.student_id == student.student_id).delete()
+        if guardian is not None:
+            db.query(Guardian).filter(Guardian.guardian_id == guardian.guardian_id).delete()
         db.commit()
         db.close()
 
@@ -95,6 +103,8 @@ def test_unauthorized_guardian_is_denied_403():
 def test_unlinked_student_guardian_email_is_denied():
     """Student with no guardian_email at all must never be accessible."""
     db = SessionLocal()
+    guardian = None
+    student = None
     try:
         guardian_email = f"guardian_{uuid.uuid4()}@example.com"
         guardian = _make_guardian(db, guardian_email)
@@ -107,14 +117,17 @@ def test_unlinked_student_guardian_email_is_denied():
         print("Student with no guardian_email correctly inaccessible!")
     finally:
         db.rollback()
-        db.query(Student).filter(Student.full_name == "Test Student").delete()
-        db.query(Guardian).filter(Guardian.full_name == "Test Guardian").delete()
+        if student is not None:
+            db.query(Student).filter(Student.student_id == student.student_id).delete()
+        if guardian is not None:
+            db.query(Guardian).filter(Guardian.guardian_id == guardian.guardian_id).delete()
         db.commit()
         db.close()
 
 
 def test_nonexistent_student_returns_404():
     db = SessionLocal()
+    guardian = None
     try:
         guardian_email = f"guardian_{uuid.uuid4()}@example.com"
         guardian = _make_guardian(db, guardian_email)
@@ -126,7 +139,8 @@ def test_nonexistent_student_returns_404():
         print("Nonexistent student correctly returns 404!")
     finally:
         db.rollback()
-        db.query(Guardian).filter(Guardian.full_name == "Test Guardian").delete()
+        if guardian is not None:
+            db.query(Guardian).filter(Guardian.guardian_id == guardian.guardian_id).delete()
         db.commit()
         db.close()
 

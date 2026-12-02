@@ -877,9 +877,10 @@ def sample_questions_for_topic(
     topic: str,
     num_questions: int = 10,
     min_questions: int = 1,
+    include_curated: bool = True,
 ) -> Optional[List[Dict[str, Any]]]:
     """Instant targeted practice: questions whose topic matches `topic`, taken from the
-    student's cached topic pool or the curated banks. None if too few to be useful."""
+    student's cached topic pool or (optionally) the curated banks."""
     tn = _topic_norm(topic)
     if not tn:
         return None
@@ -887,7 +888,7 @@ def sample_questions_for_topic(
     cached = get_cached_pool(f"quiz_pool:topic:{student_id}:{tn}")
     if len(cached) >= min_questions:
         pool = list(cached)
-    else:
+    elif include_curated:
         pool = []
         seen = set()
         for bank in CURATED_QUESTION_BANKS.values():
@@ -899,6 +900,8 @@ def sample_questions_for_topic(
                 if qt == tn or tn in qt or qt in tn:
                     seen.add(text)
                     pool.append(q)
+    else:
+        pool = []
 
     if len(pool) < min_questions:
         return None
@@ -1034,8 +1037,9 @@ def sample_viva_questions_for_documents(
     documents: List[Any],
     num_questions: int = 10,
     guidelines: Optional[str] = None,
+    include_curated: bool = True,
 ) -> Optional[List[Dict[str, Any]]]:
-    """Fast pool lookup for viva mode (dedicated viva cache first, else adapted curated/quiz pools)."""
+    """Fast pool lookup for viva mode (dedicated viva cache first, else adapted quiz/curated pools)."""
     if not documents:
         return None
 
@@ -1064,11 +1068,12 @@ def sample_viva_questions_for_documents(
         if len(flattened) >= min(num_questions, 5):
             return flattened[:num_questions]
 
-    # Fallback to fast curated / quiz pools adapted for oral viva
+    # Fallback to fast quiz / curated pools adapted for oral viva
     fast_quiz = sample_questions_for_documents(
         documents=documents,
         num_questions=num_questions,
         guidelines=guidelines,
+        include_curated=include_curated,
     )
     if fast_quiz:
         return [adapt_question_for_viva(q) for q in fast_quiz]
@@ -1080,11 +1085,11 @@ def sample_questions_for_documents(
     documents: List[Any],
     num_questions: int = 10,
     guidelines: Optional[str] = None,
+    include_curated: bool = True,
 ) -> Optional[List[Dict[str, Any]]]:
     """
     Attempt to fulfill the question request instantaneously (< 15ms)
-    from pre-computed pools or Redis cache.
-    Returns list of question objects or None if generation needed.
+    from document-specific Redis caches or (when include_curated=True) curated banks.
     """
     if guidelines and guidelines.strip():
         # Custom guidelines require specific focus; check if this exact guideline hash was cached
@@ -1110,7 +1115,7 @@ def sample_questions_for_documents(
         subject = getattr(doc, "subject", "") or ""
         doc_subject = subject or (filename[:-4] if filename.lower().endswith(".pdf") else filename) or "General"
 
-        # 1. Try Redis document-specific pool
+        # 1. Try Redis document-specific pool (generated from this exact PDF)
         pool = []
         if doc_id:
             pool = get_cached_pool(f"quiz_pool:doc:{doc_id}")
@@ -1119,19 +1124,26 @@ def sample_questions_for_documents(
         if not pool and filename:
             pool = get_cached_pool(f"quiz_pool:filename:{filename}")
 
-        # 3. Try Redis subject pool
-        if not pool and subject:
-            pool = get_cached_pool(f"quiz_pool:subject:{_normalize_key(subject)}")
-
-        # 4. Fall back to curated in-memory banks
-        if not pool:
-            pool = get_curated_pool_for_subject_or_file(filename)
-        if not pool:
-            pool = get_curated_pool_for_subject_or_file(subject)
+        # 3. Only check subject/curated banks when explicitly allowed (fallback)
+        if include_curated:
+            if not pool and subject:
+                pool = get_cached_pool(f"quiz_pool:subject:{_normalize_key(subject)}")
+            if not pool:
+                pool = get_curated_pool_for_subject_or_file(filename)
+            if not pool:
+                pool = get_curated_pool_for_subject_or_file(subject)
 
         if pool:
-            # Copy and shuffle this doc's questions, enriching subject without mutating shared pools
-            p_copy = [{**q, "subject": q.get("subject") or doc_subject} for q in pool]
+            # Copy and shuffle this doc's questions, enriching subject & hint without mutating shared pools
+            p_copy = [
+                {
+                    **q,
+                    "subject": q.get("subject") or doc_subject,
+                    "hint": q.get("hint")
+                    or f"Review {q.get('topic') or doc_subject} in {q.get('source_citation') or filename or 'your notes'}.",
+                }
+                for q in pool
+            ]
             random.shuffle(p_copy)
             doc_pools.append(p_copy)
 

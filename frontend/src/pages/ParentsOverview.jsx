@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useMemo } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   XAxis,
   YAxis,
@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
+import { authFetch } from "../utils/authFetch";
 
 const API_URL = FASTAPI_URL;
 
@@ -97,107 +98,215 @@ const onKeyActivate = (handler) => (e) => {
 
 export default function ParentsOverview() {
   const { user } = useContext(AuthContext) || {};
+  const studentId = String(user?.student_id || user?.id || "");
 
   const [dashData, setDashData] = useState(EMPTY_DASHBOARD);
-  const [studentsLoading, setStudentsLoading] = useState(true);
-  const [dashLoading, setDashLoading] = useState(false);
+  const [dashLoading, setDashLoading] = useState(Boolean(studentId));
   const [error, setError] = useState("");
-
-  const [guardianStudents, setGuardianStudents] = useState([]);
-  const [selectedStudentId, setSelectedStudentId] = useState(
-    user?.student_id ? String(user.student_id) : ""
-  );
 
   const [filterSubject, setFilterSubject] = useState("ALL");
   const [filterStatus, setFilterStatus] = useState("ALL");
   const [expandedSubjects, setExpandedSubjects] = useState({});
   const [activeTopicModal, setActiveTopicModal] = useState(null);
 
-  // This view now uses the currently logged-in student's account.
-  const studentId = String(user?.student_id || user?.student?.student_id || user?.id || user?._id || "");
-
-  // Use the student already authenticated in AuthContext. No guardian login/token is needed.
+  // Fetch the logged-in student's real aggregated progress directly via authenticated student APIs
   useEffect(() => {
-    const profile = user?.student || user || null;
-    const id = String(profile?.student_id || profile?.id || profile?._id || "");
-    setStudentsLoading(false);
-    if (!id) {
-      setGuardianStudents([]);
-      setSelectedStudentId("");
-      setDashData(EMPTY_DASHBOARD);
-      setError("Student ID is missing from the logged-in user. Check AuthContext login response.");
-      return;
-    }
-    const normalized = {
-      ...profile,
-      student_id: id,
-      full_name: profile?.full_name || profile?.name || profile?.username || "Student",
-      grade: profile?.grade || profile?.class || "—",
-      board: profile?.board || "—",
-    };
-    setGuardianStudents([normalized]);
-    setSelectedStudentId(id);
-    setError("");
-  }, [studentId]);
-
-  // Fetch progress using the logged-in student's ID; never call guardian-only routes.
-  useEffect(() => {
-    if (!selectedStudentId) {
-      setDashData(EMPTY_DASHBOARD);
-      setDashLoading(false);
-      return undefined;
-    }
+    if (!studentId) return undefined;
     const controller = new AbortController();
-    const loadStudentProgress = async () => {
-      setDashLoading(true);
+
+    (async () => {
       setError("");
       try {
-        const [masteryResponse, strugglesResponse, vivaStatsResponse] = await Promise.all([
-          fetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
-          fetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
-          fetch(`${API_URL}/api/v1/viva/student/${encodeURIComponent(selectedStudentId)}/stats`, { signal: controller.signal }).catch(() => null),
+        const [
+          masteryRes,
+          strugglesRes,
+          historyRes,
+          vivaStatsRes,
+          testsRes,
+        ] = await Promise.all([
+          authFetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(studentId)}`, {
+            signal: controller.signal,
+          }),
+          authFetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(studentId)}`, {
+            signal: controller.signal,
+          }),
+          authFetch(`${API_URL}/api/v1/mastery-history/${encodeURIComponent(studentId)}`, {
+            signal: controller.signal,
+          }).catch(() => null),
+          authFetch(`${API_URL}/api/v1/viva/student/${encodeURIComponent(studentId)}/stats`, {
+            signal: controller.signal,
+          }).catch(() => null),
+          authFetch(`${API_URL}/api/v1/tests/${encodeURIComponent(studentId)}`, {
+            signal: controller.signal,
+          }).catch(() => null),
         ]);
-        const [masteryRaw, strugglesRaw, vivaStatsRaw] = await Promise.all([
-          masteryResponse.json().catch(() => ({})),
-          strugglesResponse.json().catch(() => ({})),
-          vivaStatsResponse ? vivaStatsResponse.json().catch(() => ({})) : Promise.resolve({}),
-        ]);
-        if (!masteryResponse.ok) throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryResponse.status}).`);
-        if (!strugglesResponse.ok) throw new Error(strugglesRaw?.detail || `Struggles request failed (${strugglesResponse.status}).`);
 
-        const profile = guardianStudents.find((item) => String(item.student_id) === String(selectedStudentId)) || user?.student || user || {};
-        const masteryRows = Array.isArray(masteryRaw) ? masteryRaw : (masteryRaw.mastery || masteryRaw.data?.mastery || masteryRaw.records || masteryRaw.data || []);
-        const struggleRows = Array.isArray(strugglesRaw)
-          ? strugglesRaw
-          : (strugglesRaw.top_struggles || strugglesRaw.struggles || strugglesRaw.data?.top_struggles || strugglesRaw.data?.struggles || strugglesRaw.data || []);
-        const rows = Array.isArray(masteryRows) ? masteryRows : [];
-        const topics = rows.map((item) => {
-          const score = toPercent(item.percentage ?? item.mastery_percentage ?? item.mastery_score ?? item.mastery ?? item.score ?? item.p_mastery);
-          return { ...item, topic: item.topic || item.topic_name || item.knowledge_component || "Topic", subject: item.subject || item.subject_name || "General", score, percentage: score, status: statusFromScore(score) };
+        const [masteryRaw, strugglesRaw, historyRaw, vivaStatsRaw, testsRaw] =
+          await Promise.all([
+            masteryRes.json().catch(() => ({})),
+            strugglesRes.json().catch(() => ({})),
+            historyRes ? historyRes.json().catch(() => ({})) : Promise.resolve({}),
+            vivaStatsRes ? vivaStatsRes.json().catch(() => ({})) : Promise.resolve({}),
+            testsRes ? testsRes.json().catch(() => ({})) : Promise.resolve({}),
+          ]);
+
+        if (!masteryRes.ok) {
+          throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryRes.status}).`);
+        }
+        if (!strugglesRes.ok) {
+          throw new Error(strugglesRaw?.detail || `Struggles request failed (${strugglesRes.status}).`);
+        }
+
+        const masteryRows = Array.isArray(masteryRaw)
+          ? masteryRaw
+          : masteryRaw.mastery || masteryRaw.data || [];
+        const topics = (Array.isArray(masteryRows) ? masteryRows : []).map((item) => {
+          const score = toPercent(
+            item.percentage ?? item.mastery_percentage ?? item.mastery_score ?? item.score
+          );
+          return {
+            ...item,
+            topic: item.topic || "Topic",
+            subject: item.subject || "General",
+            score,
+            percentage: score,
+            status: statusFromScore(score),
+          };
         });
-        const average = topics.length ? topics.reduce((sum, item) => sum + item.score, 0) / topics.length : 0;
+
+        const overallAvg = topics.length
+          ? Math.round(topics.reduce((sum, item) => sum + item.score, 0) / topics.length)
+          : 0;
+
         const subjectMap = new Map();
         topics.forEach((item) => {
-          const group = subjectMap.get(item.subject) || { name: item.subject, total: 0, topics: [] };
+          const group = subjectMap.get(item.subject) || {
+            name: item.subject,
+            subject: item.subject,
+            total: 0,
+            topics: [],
+          };
           group.total += item.score;
-          group.topics.push({ ...item, percentage: item.score, correct_answers: item.correct_answers ?? item.correct_count ?? 0, total_questions: item.total_questions ?? item.question_count ?? 0 });
+          group.topics.push({
+            ...item,
+            percentage: item.score,
+            correct_answers: item.correct_answers ?? 0,
+            total_questions: item.total_questions ?? 0,
+          });
           subjectMap.set(item.subject, group);
         });
-        const subjects = [...subjectMap.values()].map((group) => ({ name: group.name, average_score: Math.round(group.total / group.topics.length), mastered_topics: group.topics.filter((t) => t.score >= 85).length, total_topics: group.topics.length, topics: group.topics }));
-        const normalizedStruggles = (Array.isArray(struggleRows) ? struggleRows : []).map((item) => ({ ...item, topic: item.topic || item.topic_name || "Topic", subject: item.subject || item.subject_name || "General", mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? item.percentage ?? 0 }));
+
+        const subjects = [...subjectMap.values()].map((group) => {
+          const avg = Math.round(group.total / group.topics.length);
+          return {
+            name: group.name,
+            subject: group.subject,
+            average_score: avg,
+            mastery: avg,
+            mastered_topics: group.topics.filter((t) => t.score >= 85).length,
+            total_topics: group.topics.length,
+            status: avg >= 70 ? "On Track" : "Needs Attention",
+            topics: group.topics,
+          };
+        });
+
+        const rawStruggles = Array.isArray(strugglesRaw)
+          ? strugglesRaw
+          : strugglesRaw.top_struggles || strugglesRaw.struggles || [];
+        const normalizedStruggles = (Array.isArray(rawStruggles) ? rawStruggles : []).map((item) => ({
+          ...item,
+          topic: item.topic || "Topic",
+          subject: item.subject || "General",
+          mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? 0,
+        }));
+
+        // Build chronological growth timeline from MasterySnapshot records
+        const snapshotRows = Array.isArray(historyRaw?.history) ? historyRaw.history : [];
+        const buckets = new Map();
+        snapshotRows.forEach((snap) => {
+          const dt = snap.snapshot_at ? new Date(snap.snapshot_at) : null;
+          const label =
+            dt && !Number.isNaN(dt.getTime())
+              ? dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short" })
+              : "Recent";
+          if (!buckets.has(label)) buckets.set(label, []);
+          buckets.get(label).push(toPercent(snap.mastery_percentage ?? snap.mastery_score));
+        });
+        const timeline = [...buckets.entries()].slice(-12).map(([week, vals]) => ({
+          week,
+          mastery: Math.round(vals.reduce((a, b) => a + b, 0) / vals.length),
+        }));
+
+        const strongestSubject = subjects.length
+          ? [...subjects].sort((a, b) => b.average_score - a.average_score)[0].name
+          : null;
+        const weakestTopic = normalizedStruggles[0]?.topic || null;
+        const studentName = user?.full_name || user?.name || "Student";
+        const aiInsights = topics.length
+          ? {
+              summary: [
+                `${studentName} holds an overall mastery of ${overallAvg}% across ${topics.length} tracked topic(s).`,
+                strongestSubject ? `Strongest subject: ${strongestSubject}.` : "",
+                weakestTopic ? `Top focus area right now: ${weakestTopic}.` : "",
+              ]
+                .filter(Boolean)
+                .join(" "),
+              strongest_subject: strongestSubject,
+              weakest_topic: weakestTopic,
+              updated_at: new Date().toISOString(),
+            }
+          : null;
+
+        const testsCompleted = Array.isArray(testsRaw?.tests) && testsRaw.tests.length
+          ? testsRaw.tests.length
+          : topics.reduce((sum, t) => sum + Number(t.total_questions || 0), 0);
+
         setDashData({
           ...EMPTY_DASHBOARD,
-          student: { ...profile, student_id: String(selectedStudentId), full_name: profile?.full_name || profile?.name || profile?.username || "Student", grade: profile?.grade || profile?.class || "—", board: profile?.board || "—" },
-          overall_stats: { ...EMPTY_DASHBOARD.overall_stats, overall_mastery: Math.round(average), grade_label: profile?.grade || profile?.class || "—", viva_sessions: Number(vivaStatsRaw?.viva_sessions ?? 0), total_topics: topics.length, mastered_topics: topics.filter((t) => t.score >= 85).length, proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length, developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length, struggling_topics: topics.filter((t) => t.score < 50).length },
+          read_only: true,
+          student: {
+            student_id: studentId,
+            full_name: studentName,
+            email: user?.email || "",
+            board: user?.board || "—",
+            grade: user?.grade || "—",
+          },
+          overall_stats: {
+            overall_mastery: overallAvg,
+            grade_label:
+              overallAvg >= 80 ? "A" : overallAvg >= 60 ? "B" : topics.length ? "C" : "—",
+            tests_completed: testsCompleted,
+            viva_sessions: Number(vivaStatsRaw?.viva_sessions ?? 0),
+            total_topics: topics.length,
+            mastered_topics: topics.filter((t) => t.score >= 85).length,
+            proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length,
+            developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length,
+            struggling_topics: topics.filter((t) => t.score < 50).length,
+          },
           subject_progress: subjects,
           topic_heatmap: topics,
           struggles: normalizedStruggles,
+          history_timeline: timeline,
+          ai_insights: aiInsights,
         });
-        if (!topics.length) setError("Student account loaded, but no mastery records are available yet. Complete a quiz/test to populate progress.");
+
+        if (!topics.length) {
+          setError(
+            "No mastery records are available yet. Complete a quiz or Viva session to populate live progress."
+          );
+        }
       } catch (err) {
         if (err.name === "AbortError") return;
-        console.error("Could not load student progress:", err);
-        setDashData({ ...EMPTY_DASHBOARD, student: { ...(user?.student || user || {}), student_id: String(selectedStudentId), full_name: user?.full_name || user?.name || "Student", grade: user?.grade || "—", board: user?.board || "—" } });
+        console.error("Could not load parents overview data:", err);
+        setDashData({
+          ...EMPTY_DASHBOARD,
+          student: {
+            student_id: studentId,
+            full_name: user?.full_name || user?.name || "Student",
+            board: user?.board || "—",
+            grade: user?.grade || "—",
+          },
+        });
         setError(
           err.message === "Failed to fetch"
             ? "Cannot reach the backend. Make sure the FastAPI server is running, then refresh."
@@ -206,10 +315,10 @@ export default function ParentsOverview() {
       } finally {
         if (!controller.signal.aborted) setDashLoading(false);
       }
-    };
-    loadStudentProgress();
+    })();
+
     return () => controller.abort();
-  }, [selectedStudentId, studentId]);
+  }, [studentId, user?.full_name, user?.name, user?.email, user?.board, user?.grade]);
 
   // Close modal with Escape.
   useEffect(() => {
@@ -238,16 +347,13 @@ export default function ParentsOverview() {
     return ["ALL", ...Array.from(set)];
   }, [topic_heatmap]);
 
-  // Reset filters when they no longer exist for the newly selected student.
-  useEffect(() => {
-    if (!subjectOptions.includes(filterSubject)) setFilterSubject("ALL");
-  }, [subjectOptions, filterSubject]);
+  const activeFilterSubject = subjectOptions.includes(filterSubject) ? filterSubject : "ALL";
 
   const filteredHeatmap = topic_heatmap.filter((tile) => {
     const score = toPercent(tile.score);
     const matchesSubject =
-      filterSubject === "ALL" ||
-      String(tile.subject || "").toLowerCase() === filterSubject.toLowerCase();
+      activeFilterSubject === "ALL" ||
+      String(tile.subject || "").toLowerCase() === activeFilterSubject.toLowerCase();
     const matchesStatus = filterStatus === "ALL" || statusFromScore(score) === filterStatus;
     return matchesSubject && matchesStatus;
   });
@@ -255,7 +361,7 @@ export default function ParentsOverview() {
   const mastery = clamp(overall_stats?.overall_mastery);
 
   // ---------- Loading / empty states ----------
-  if (studentsLoading || dashLoading) {
+  if (dashLoading) {
     return (
       <div
         className="po-root d-flex justify-content-center align-items-center"
@@ -267,7 +373,7 @@ export default function ParentsOverview() {
             role="status"
             style={{ width: "3rem", height: "3rem" }}
           />
-          <h4 className="fw-semibold">Loading Guardian Portal...</h4>
+          <h4 className="fw-semibold">Loading Parents Dashboard...</h4>
           <p className="text-muted">Connecting live student mastery telemetry</p>
         </div>
       </div>
@@ -283,12 +389,9 @@ export default function ParentsOverview() {
         <style>{STYLES}</style>
         <div className="po-card text-center" style={{ maxWidth: "560px", width: "100%" }}>
           <ShieldCheck size={36} className="text-info mb-3" />
-          <h3 className="text-light mb-2">Guardian Dashboard</h3>
+          <h3 className="text-light mb-2">Parents Dashboard</h3>
           <p className="text-muted mb-0">
-            {error || "No linked student or learning activity is available yet."}
-          </p>
-          <p className="text-muted mt-2 mb-0" style={{ fontSize: "13px" }}>
-            Log in with the student account and confirm that its AuthContext includes a student ID.
+            {error || "Please log in to view student mastery telemetry."}
           </p>
         </div>
       </div>
@@ -305,7 +408,7 @@ export default function ParentsOverview() {
           <div className="d-flex align-items-center gap-3 flex-wrap">
             <span className="portal-badge">
               <ShieldCheck size={16} />
-              Guardian Portal
+              Parents Dashboard
             </span>
             <span className="read-only-tag">
               <Eye size={14} />
@@ -313,32 +416,11 @@ export default function ParentsOverview() {
             </span>
           </div>
 
-          <div className="d-flex align-items-center gap-3 text-muted">
+          <div className="d-flex align-items-center gap-3 text-muted flex-wrap">
             <Users size={16} className="text-info" />
-            {guardianStudents.length > 1 ? (
-              <div className="d-flex align-items-center gap-2">
-                <label htmlFor="po-student-select" style={{ fontSize: "13px", margin: 0 }}>
-                  Select Student:
-                </label>
-                <select
-                  id="po-student-select"
-                  className="form-select form-select-sm bg-dark text-light border-secondary shadow-none"
-                  style={{ minWidth: "200px", borderRadius: "8px", fontSize: "13px" }}
-                  value={selectedStudentId}
-                  onChange={(e) => setSelectedStudentId(e.target.value)}
-                >
-                  {guardianStudents.map((st) => (
-                    <option key={st.student_id} value={String(st.student_id)}>
-                      {st.full_name} ({st.grade} · {st.board})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <span>
-                Student: <strong>{student.full_name}</strong> ({student.grade} · {student.board})
-              </span>
-            )}
+            <span>
+              Student: <strong>{student.full_name}</strong> ({student.grade} · {student.board})
+            </span>
           </div>
         </div>
 
@@ -513,7 +595,7 @@ export default function ParentsOverview() {
                     <button
                       key={subj}
                       type="button"
-                      className={`filter-pill-btn ${filterSubject === subj ? "active" : ""}`}
+                      className={`filter-pill-btn ${activeFilterSubject === subj ? "active" : ""}`}
                       onClick={() => setFilterSubject(subj)}
                     >
                       {subj}

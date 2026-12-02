@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { NODE_API_URL } from "../config";
+import { AuthContext } from "../context/AuthContext";
+import { authFetch } from "../utils/authFetch";
 
 const API_BASE_URL = `${NODE_API_URL}/api`;
 
@@ -21,8 +23,11 @@ const loadRazorpayScript = () => {
 };
 
 function Payment() {
+  const { user, updateUser } = useContext(AuthContext);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+
+  const isPro = Boolean(user?.is_pro);
 
   const handlePayment = async () => {
     try {
@@ -30,24 +35,28 @@ function Payment() {
       setMessage("");
 
       // Get logged-in student
-      const storedUser = localStorage.getItem("user");
+      const activeUser = user || (() => {
+        try {
+          return JSON.parse(localStorage.getItem("user") || "null");
+        } catch {
+          return null;
+        }
+      })();
 
-      if (!storedUser) {
+      if (!activeUser) {
         setMessage("Please login first.");
         setLoading(false);
         return;
       }
 
-      const user = JSON.parse(storedUser);
-
       const studentId =
-        user.student_id ||
-        user.studentId ||
-        user.id ||
-        user.user?.student_id;
+        activeUser.student_id ||
+        activeUser.studentId ||
+        activeUser.id ||
+        activeUser.user?.student_id;
 
       if (!studentId) {
-        console.error("User data:", user);
+        console.error("User data:", activeUser);
         setMessage("Student ID not found. Please login again.");
         setLoading(false);
         return;
@@ -63,7 +72,7 @@ function Payment() {
       }
 
       // Create order from Node backend
-      const response = await fetch(
+      const response = await authFetch(
         `${API_BASE_URL}/payment/create-order`,
         {
           method: "POST",
@@ -86,7 +95,7 @@ function Payment() {
 
       if (orderData.mockMode) {
         // Immediate local test checkout verification
-        const verifyResponse = await fetch(
+        const verifyResponse = await authFetch(
           `${API_BASE_URL}/payment/verify`,
           {
             method: "POST",
@@ -103,6 +112,9 @@ function Payment() {
 
         const verifyData = await verifyResponse.json();
         if (verifyResponse.ok && verifyData.success) {
+          if (typeof updateUser === "function") {
+            updateUser({ is_pro: true });
+          }
           setMessage("Payment successful and Pro Plan activated! 🎉 (Test Mode)");
         } else {
           setMessage(verifyData.message || "Payment verification failed.");
@@ -123,7 +135,7 @@ function Payment() {
         handler: async function (paymentResponse) {
           try {
             // Send payment details to backend for verification
-            const verifyResponse = await fetch(
+            const verifyResponse = await authFetch(
               `${API_BASE_URL}/payment/verify`,
               {
                 method: "POST",
@@ -137,7 +149,10 @@ function Payment() {
             const verifyData = await verifyResponse.json();
 
             if (verifyResponse.ok && verifyData.success) {
-              setMessage("Payment successful and verified! 🎉");
+              if (typeof updateUser === "function") {
+                updateUser({ is_pro: true });
+              }
+              setMessage("Payment successful and verified! Pro Plan activated! 🎉");
             } else {
               setMessage(
                 verifyData.message || "Payment verification failed."
@@ -194,20 +209,27 @@ function Payment() {
             }}
           >
             <div className="card-body text-center p-5">
-              <h2 className="mb-3">🚀 AI Digital Twin Pro</h2>
+              <div className="d-flex justify-content-center align-items-center gap-2 mb-3">
+                <h2 className="mb-0">🚀 AI Digital Twin Pro</h2>
+                {isPro && (
+                  <span className="badge bg-success px-3 py-2">Active</span>
+                )}
+              </div>
 
               <p className="text-light mb-4">
-                Unlock premium features with the Pro Plan.
+                {isPro
+                  ? "Your Pro membership is unlocked on this account."
+                  : "Unlock premium features with the Pro Plan."}
               </p>
 
-              <h1 className="mb-4">₹499</h1>
+              <h1 className="mb-4">{isPro ? "Unlocked" : "₹499"}</h1>
 
               <button
-                className="btn btn-primary btn-lg px-5"
+                className={isPro ? "btn btn-outline-success btn-lg px-5" : "btn btn-primary btn-lg px-5"}
                 onClick={handlePayment}
-                disabled={loading}
+                disabled={loading || isPro}
               >
-                {loading ? "Processing..." : "Pay ₹499"}
+                {isPro ? "Pro Plan Active" : loading ? "Processing..." : "Pay ₹499"}
               </button>
 
               {message && (

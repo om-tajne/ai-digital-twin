@@ -7,16 +7,24 @@ see aggregated progress numbers (mastery scores, counts, timestamps).
 """
 
 from fastapi import HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database.models import Student, StudentMastery, Document, Test
 
 
+def _norm_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
 def get_authorized_students(db: Session, guardian_email: str):
     """All students this guardian is linked to (via guardian_email match)."""
+    clean = _norm_email(guardian_email)
+    if not clean:
+        return []
     return (
         db.query(Student)
-        .filter(Student.guardian_email == guardian_email)
+        .filter(func.lower(func.trim(Student.guardian_email)) == clean)
         .all()
     )
 
@@ -27,9 +35,6 @@ def assert_guardian_can_access(db: Session, guardian_email: str, student_id: str
 
     - 404 if the student doesn't exist at all.
     - 403 if the student exists but isn't linked to this guardian.
-    Checking existence first (before the ownership check) means an
-    unauthorized guardian can't use response codes to fish for which
-    student_ids are valid.
     """
     student = (
         db.query(Student)
@@ -40,7 +45,7 @@ def assert_guardian_can_access(db: Session, guardian_email: str, student_id: str
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
-    if not student.guardian_email or student.guardian_email != guardian_email:
+    if not student.guardian_email or _norm_email(student.guardian_email) != _norm_email(guardian_email):
         raise HTTPException(
             status_code=403,
             detail="You are not authorized to view this student's data",

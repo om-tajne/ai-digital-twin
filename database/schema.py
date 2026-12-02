@@ -135,6 +135,36 @@ def _merge_duplicate_mastery(engine):
     return merged
 
 
+def _ensure_revision_cascades(engine):
+    """Ensure revision_schedules/revision_history FKs use ON DELETE CASCADE on existing DBs."""
+    statements = [
+        (
+            "revision_schedules",
+            "revision_schedules_student_id_fkey",
+            'ALTER TABLE "revision_schedules" DROP CONSTRAINT IF EXISTS "revision_schedules_student_id_fkey", '
+            'ADD CONSTRAINT "revision_schedules_student_id_fkey" FOREIGN KEY ("student_id") '
+            'REFERENCES "students" ("student_id") ON DELETE CASCADE',
+        ),
+        (
+            "revision_history",
+            "revision_history_schedule_id_fkey",
+            'ALTER TABLE "revision_history" DROP CONSTRAINT IF EXISTS "revision_history_schedule_id_fkey", '
+            'ADD CONSTRAINT "revision_history_schedule_id_fkey" FOREIGN KEY ("schedule_id") '
+            'REFERENCES "revision_schedules" ("id") ON DELETE CASCADE',
+        ),
+    ]
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    for table_name, _fk_name, sql in statements:
+        if table_name not in existing_tables:
+            continue
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(sql))
+        except Exception as err:  # noqa: BLE001
+            logger.warning("Skipped FK cascade update on %s: %s", table_name, str(err).splitlines()[0])
+
+
 def init_database(engine, Base):
     # 1. pgvector (needs a pgvector-enabled Postgres, e.g. the pgvector/pgvector Docker image)
     try:
@@ -154,6 +184,7 @@ def init_database(engine, Base):
     relaxed = _relax_legacy_columns(engine, Base)
     if relaxed:
         logger.info("Relaxed legacy NOT NULL columns: %s", ", ".join(relaxed))
+    _ensure_revision_cascades(engine)
 
     merged = _merge_duplicate_mastery(engine)
     if merged:

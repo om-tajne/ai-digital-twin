@@ -1,7 +1,8 @@
-import { useState, useEffect, useContext } from "react";
+import { useCallback, useState, useEffect, useContext } from "react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
+import { authFetch, pollPdfTaskStatus } from "../utils/authFetch";
 
 
 const PDFUpload = () => {
@@ -20,11 +21,11 @@ const PDFUpload = () => {
   // FETCH EXISTING DOCUMENTS (TO DETECT DUPLICATES BY FILENAME)
   // ==========================================================
 
-  const fetchExistingDocuments = async (studentId) => {
+  const fetchExistingDocuments = useCallback(async (studentId) => {
     if (!studentId) return;
 
     try {
-      const response = await fetch(`${FASTAPI_URL}/api/v1/documents/${studentId}`);
+      const response = await authFetch(`${FASTAPI_URL}/api/v1/documents/${studentId}`);
       if (response.ok) {
         const data = await response.json();
         const docs = Array.isArray(data.documents) ? data.documents : [];
@@ -33,7 +34,7 @@ const PDFUpload = () => {
     } catch (err) {
       console.warn("Could not fetch existing documents:", err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     const studentId =
@@ -41,9 +42,23 @@ const PDFUpload = () => {
       user?.id ||
       JSON.parse(localStorage.getItem("user") || "{}").student_id;
 
-    if (studentId) {
-      fetchExistingDocuments(studentId);
-    }
+    if (!studentId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await authFetch(`${FASTAPI_URL}/api/v1/documents/${studentId}`);
+        if (response.ok && !cancelled) {
+          const data = await response.json();
+          const docs = Array.isArray(data.documents) ? data.documents : [];
+          setExistingDocuments(docs);
+        }
+      } catch (err) {
+        console.warn("Could not fetch existing documents:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   // ==========================================================
@@ -151,7 +166,7 @@ const PDFUpload = () => {
       formData.append("subject", subject.trim());
       formData.append("student_id", studentId);
 
-      const response = await fetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
+      const response = await authFetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
         method: "POST",
         body: formData,
       });
@@ -165,13 +180,38 @@ const PDFUpload = () => {
         throw new Error(data.detail || "PDF upload failed.");
       }
 
-      // Success
-      const chunkMsg = data.chunks_created
-        ? ` (${data.chunks_created} AI knowledge chunks indexed)`
-        : "";
-      setMessage(
-        `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
-      );
+      if (data.status === "queued" && data.task_id) {
+        setMessage(
+          `PDF "${data.filename}" queued for AI extraction & embedding...`
+        );
+        const finalStatus = await pollPdfTaskStatus(
+          `${FASTAPI_URL}/api/v1`,
+          data.task_id,
+          {
+            onStatus: (st) => {
+              if (st.status === "processing") {
+                setMessage(
+                  `Processing "${data.filename}" — indexing knowledge chunks...`
+                );
+              }
+            },
+          }
+        );
+        const chunkCount = finalStatus?.chunks_created ?? data.chunks_created ?? 0;
+        const chunkMsg = chunkCount
+          ? ` (${chunkCount} AI knowledge chunks indexed)`
+          : "";
+        setMessage(
+          `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
+        );
+      } else {
+        const chunkMsg = data.chunks_created
+          ? ` (${data.chunks_created} AI knowledge chunks indexed)`
+          : "";
+        setMessage(
+          `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
+        );
+      }
 
       // Refresh existing documents
       fetchExistingDocuments(studentId);

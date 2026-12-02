@@ -299,6 +299,13 @@ def process_pdf_task(
                     cleanup_error,
                 )
 
+        # Pre-warm question pool asynchronously after DB commit
+        try:
+            from app.services.question_pool_service import prewarm_document_pool
+            prewarm_document_pool(str(document.document_id), str(student_uuid))
+        except Exception as warm_err:
+            logger.warning("Question pool pre-warm skipped: %s", warm_err)
+
         return {
             "status": "success",
             "filename": filename,

@@ -80,7 +80,8 @@ const SignupForm = () => {
       return;
     }
 
-    const { confirmPassword, ...studentData } = student;
+    const studentData = { ...student };
+    delete studentData.confirmPassword;
     studentData.dateOfBirth = dateOfBirth.toISOString().split("T")[0];
     studentData.examDate = examDate ? examDate.toISOString().split("T")[0] : null;
     studentData.age = age;
@@ -261,8 +262,9 @@ const SignupForm = () => {
           <button
             type="submit"
             className="btn btn-primary w-100 py-2"
+            disabled={loading}
           >
-            Create Profile
+            {loading ? "Creating Profile..." : "Create Profile"}
           </button>
 
           <p className="text-center mt-3 mb-0">
