@@ -152,20 +152,24 @@ export default function ParentsOverview() {
       setDashLoading(true);
       setError("");
       try {
-        const [masteryResponse, strugglesResponse] = await Promise.all([
+        const [masteryResponse, strugglesResponse, vivaStatsResponse] = await Promise.all([
           fetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
           fetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
+          fetch(`${API_URL}/api/v1/viva/student/${encodeURIComponent(selectedStudentId)}/stats`, { signal: controller.signal }).catch(() => null),
         ]);
-        const [masteryRaw, strugglesRaw] = await Promise.all([
+        const [masteryRaw, strugglesRaw, vivaStatsRaw] = await Promise.all([
           masteryResponse.json().catch(() => ({})),
           strugglesResponse.json().catch(() => ({})),
+          vivaStatsResponse ? vivaStatsResponse.json().catch(() => ({})) : Promise.resolve({}),
         ]);
         if (!masteryResponse.ok) throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryResponse.status}).`);
         if (!strugglesResponse.ok) throw new Error(strugglesRaw?.detail || `Struggles request failed (${strugglesResponse.status}).`);
 
         const profile = guardianStudents.find((item) => String(item.student_id) === String(selectedStudentId)) || user?.student || user || {};
         const masteryRows = Array.isArray(masteryRaw) ? masteryRaw : (masteryRaw.mastery || masteryRaw.data?.mastery || masteryRaw.records || masteryRaw.data || []);
-        const struggleRows = Array.isArray(strugglesRaw) ? strugglesRaw : (strugglesRaw.struggles || strugglesRaw.data?.struggles || strugglesRaw.data || []);
+        const struggleRows = Array.isArray(strugglesRaw)
+          ? strugglesRaw
+          : (strugglesRaw.top_struggles || strugglesRaw.struggles || strugglesRaw.data?.top_struggles || strugglesRaw.data?.struggles || strugglesRaw.data || []);
         const rows = Array.isArray(masteryRows) ? masteryRows : [];
         const topics = rows.map((item) => {
           const score = toPercent(item.percentage ?? item.mastery_percentage ?? item.mastery_score ?? item.mastery ?? item.score ?? item.p_mastery);
@@ -184,7 +188,7 @@ export default function ParentsOverview() {
         setDashData({
           ...EMPTY_DASHBOARD,
           student: { ...profile, student_id: String(selectedStudentId), full_name: profile?.full_name || profile?.name || profile?.username || "Student", grade: profile?.grade || profile?.class || "—", board: profile?.board || "—" },
-          overall_stats: { ...EMPTY_DASHBOARD.overall_stats, overall_mastery: Math.round(average), grade_label: profile?.grade || profile?.class || "—", total_topics: topics.length, mastered_topics: topics.filter((t) => t.score >= 85).length, proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length, developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length, struggling_topics: topics.filter((t) => t.score < 50).length },
+          overall_stats: { ...EMPTY_DASHBOARD.overall_stats, overall_mastery: Math.round(average), grade_label: profile?.grade || profile?.class || "—", viva_sessions: Number(vivaStatsRaw?.viva_sessions ?? 0), total_topics: topics.length, mastered_topics: topics.filter((t) => t.score >= 85).length, proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length, developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length, struggling_topics: topics.filter((t) => t.score < 50).length },
           subject_progress: subjects,
           topic_heatmap: topics,
           struggles: normalizedStruggles,

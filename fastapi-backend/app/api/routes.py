@@ -175,6 +175,7 @@ class GenerateTestRequest(BaseModel):
     topic: Optional[str] = None
     num_questions: int = 5
     guidelines: Optional[str] = None
+    mode: Optional[str] = "quiz"
 
 
 # ============================================================
@@ -2394,18 +2395,28 @@ def generate_test(
         # ----------------------------------------------------
         # FAST POOL CHECK (< 15ms): Serve immediately from pre-warmed / cached pools
         # ----------------------------------------------------
+        is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
         try:
             from app.services.question_pool_service import (
                 sample_questions_for_documents,
+                sample_viva_questions_for_documents,
             )
-            fast_questions = sample_questions_for_documents(
-                documents=documents,
-                num_questions=req.num_questions,
-                guidelines=req.guidelines,
+            fast_questions = (
+                sample_viva_questions_for_documents(
+                    documents=documents,
+                    num_questions=req.num_questions,
+                    guidelines=req.guidelines,
+                )
+                if is_viva_mode
+                else sample_questions_for_documents(
+                    documents=documents,
+                    num_questions=req.num_questions,
+                    guidelines=req.guidelines,
+                )
             )
             if fast_questions and len(fast_questions) >= min(req.num_questions, 5):
                 logger.info(
-                    f"Serving {len(fast_questions)} questions instantaneously from fast question pool."
+                    f"Serving {len(fast_questions)} {req.mode or 'quiz'} questions instantaneously from fast question pool."
                 )
                 return {
                     "success": True,
@@ -2574,12 +2585,27 @@ def generate_test(
     # GENERATE QUESTIONS
     # ========================================================
 
+    is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
+
     try:
-        questions = llm.generate_test_questions(
-            context,
-            req.num_questions,
-            guidelines=req.guidelines,
-        )
+        if is_viva_mode and hasattr(llm, "generate_viva_questions"):
+            questions = llm.generate_viva_questions(
+                context,
+                req.num_questions,
+                guidelines=req.guidelines,
+            )
+            if not questions:
+                questions = llm.generate_test_questions(
+                    context,
+                    req.num_questions,
+                    guidelines=req.guidelines,
+                )
+        else:
+            questions = llm.generate_test_questions(
+                context,
+                req.num_questions,
+                guidelines=req.guidelines,
+            )
 
     except Exception as exc:
 
@@ -2611,20 +2637,35 @@ def generate_test(
             ),
         )
 
+    # Enrich generated questions with subject when a single/clear subject is known
+    default_subject = None
+    if document_ids and "documents" in locals() and len(documents) == 1:
+        d = documents[0]
+        default_subject = d.subject or (d.filename[:-4] if d.filename and d.filename.lower().endswith(".pdf") else d.filename)
+    elif req.topic:
+        default_subject = req.topic
+
+    if default_subject:
+        questions = [
+            {**q, "subject": q.get("subject") or default_subject}
+            for q in questions
+        ]
+
     # Cache newly generated questions for instant reuse
     try:
         import hashlib
         from app.services.question_pool_service import save_cached_pool
+        pool_prefix = "viva_pool" if is_viva_mode else "quiz_pool"
         if document_ids and 'documents' in locals() and documents:
             for doc in documents:
-                save_cached_pool(f"quiz_pool:doc:{doc.document_id}", questions)
-                if doc.filename:
+                save_cached_pool(f"{pool_prefix}:doc:{doc.document_id}", questions)
+                if doc.filename and not is_viva_mode:
                     save_cached_pool(f"quiz_pool:filename:{doc.filename}", questions)
             if req.guidelines and req.guidelines.strip():
                 g_hash = hashlib.md5(req.guidelines.strip().lower().encode("utf-8")).hexdigest()[:12]
                 doc_str = "-".join(sorted(str(d.document_id) for d in documents))
-                save_cached_pool(f"quiz_pool:guidelines:{doc_str}:{g_hash}", questions)
-        elif req.topic and not document_ids:
+                save_cached_pool(f"{pool_prefix}:guidelines:{doc_str}:{g_hash}", questions)
+        elif req.topic and not document_ids and not is_viva_mode:
             from app.services.question_pool_service import save_topic_pool
             save_topic_pool(str(student_uuid), req.topic, questions)
     except Exception as save_err:
