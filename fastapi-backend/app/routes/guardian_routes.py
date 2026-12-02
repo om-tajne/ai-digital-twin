@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from database.session import get_db
-from database.models import Guardian, Student
+from database.models import Guardian, Student, VivaSession
 
 from app.api.routes import hash_password, verify_password
 
@@ -193,6 +193,12 @@ def student_progress(
         for subj, items in subjects_map.items()
     ]
 
+    viva_sessions_count = (
+        db.query(VivaSession)
+        .filter(VivaSession.student_id == student.student_id)
+        .count()
+    )
+
     return {
         "success": True,
         "read_only": True,
@@ -208,7 +214,7 @@ def student_progress(
             "overall_mastery": overall,
             "grade_label": "A" if overall >= 80 else "B" if overall >= 60 else "C",
             "tests_completed": view.get("tests_taken", 0),
-            "viva_sessions": 2,
+            "viva_sessions": viva_sessions_count,
             "documents_uploaded": view.get("documents_uploaded", 0),
             "total_topics": len(topics),
             "mastered_topics": len([t for t in topics if t.get("mastery_score", 0) >= 80]),

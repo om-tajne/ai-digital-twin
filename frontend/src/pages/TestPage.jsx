@@ -17,6 +17,8 @@ import {
   practiceQuestionBank,
 } from '../data/mockData.js'
 import VivaRoom from './VivaRoom.jsx'
+import VivaResultsView from '../components/VivaResultsView.jsx'
+import { computeVivaResultsSummary } from '../utils/vivaUtils.js'
 import { FASTAPI_URL } from '../config.js'
 
 const API_URL = FASTAPI_URL
@@ -215,6 +217,12 @@ const pageStyles = `
   color: #f87171 !important;
 }
 
+.test-page-shell .badge.bg-warning {
+  border: 1px solid #92400e !important;
+  background-color: #451a03 !important;
+  color: #fbbf24 !important;
+}
+
 .test-page-shell .custom-scroll {
   scrollbar-width: thin;
   scrollbar-color: #262626 transparent;
@@ -331,7 +339,8 @@ function buildGeneratedQuestions(
 }
 
 function normalizeGeneratedQuestions(
-  rawQuestions
+  rawQuestions,
+  defaultSubject = 'General'
 ) {
   if (!Array.isArray(rawQuestions)) {
     return []
@@ -396,6 +405,24 @@ function normalizeGeneratedQuestions(
             String(correctAnswer).trim().toLowerCase()
       )
 
+      const resolvedCorrectText =
+        correctOption?.text ||
+        (typeof correctAnswer === 'string' && correctAnswer.length > 1
+          ? correctAnswer
+          : '') ||
+        question?.expected_answer ||
+        question?.expectedAnswer ||
+        question?.sampleStudentResponse ||
+        question?.sample_student_response ||
+        ''
+
+      const resolvedExplanation = String(question?.explanation || '').trim()
+      const resolvedExpectedAnswer =
+        String(question?.expected_answer || question?.expectedAnswer || '').trim() ||
+        (resolvedCorrectText && resolvedExplanation && !resolvedExplanation.toLowerCase().includes(resolvedCorrectText.toLowerCase())
+          ? `${resolvedCorrectText}. ${resolvedExplanation}`
+          : resolvedExplanation || resolvedCorrectText)
+
       return {
         ...question,
 
@@ -413,10 +440,13 @@ function normalizeGeneratedQuestions(
         options,
 
         correctOptionId: correctOption?.id || null,
+        expectedAnswer: resolvedExpectedAnswer,
+        explanation: resolvedExplanation,
 
         subjectName:
           question?.subjectName ||
           question?.subject ||
+          defaultSubject ||
           'General',
 
         category:
@@ -433,7 +463,7 @@ function normalizeGeneratedQuestions(
         sampleStudentResponse:
           question?.sampleStudentResponse ||
           question?.sample_student_response ||
-          '',
+          resolvedExpectedAnswer,
       }
     }
   )
@@ -547,69 +577,15 @@ function createVivaResults(
   transcript,
   startedAt,
   completedAt,
-  questionCount
+  questionCount,
+  serverSummary = null
 ) {
-  const safeTranscript =
-    Array.isArray(transcript)
-      ? transcript
-      : []
-
-  const pairedCount =
-    safeTranscript.length
-
-  const performanceLabel =
-    pairedCount >= 5
-      ? 'Strong Conceptual Grasp'
-      : pairedCount >= 3
-      ? 'Solid Conceptual Base'
-      : 'Needs More Articulation'
-
-  const strengths =
-    pairedCount >= 5
-      ? [
-          'Uses subject terminology with confidence',
-          'Keeps answers structured and complete',
-          'Connects concepts across prompts',
-        ]
-      : pairedCount >= 3
-      ? [
-          'Shows core recall under prompt changes',
-          'Responds clearly with minimal hesitation',
-          'Maintains topic alignment during follow-ups',
-        ]
-      : [
-          'Shows baseline familiarity with the topic',
-          'Responds to prompts with simple recall',
-        ]
-
-  const areasToImprove =
-    pairedCount >= 5
-      ? [
-          'Add one more concrete example per answer',
-          'Slow slightly on transitions between points',
-        ]
-      : [
-          'Expand answers with supporting detail',
-          'Use stronger signposting before concluding',
-          'Practice a fuller explanation rhythm',
-        ]
-
-  return {
-    performanceLabel,
-    strengths,
-    areasToImprove,
-    reviewedCount: pairedCount,
-    sourceQuestionCount:
-      questionCount,
-
-    timeElapsedSeconds:
-      getElapsedSeconds(
-        startedAt,
-        completedAt
-      ),
-
-    transcript: safeTranscript,
-  }
+  return computeVivaResultsSummary(
+    transcript,
+    getElapsedSeconds(startedAt, completedAt),
+    questionCount,
+    serverSummary
+  )
 }
 
 function ResultsMetricCard({
@@ -901,12 +877,6 @@ export default function TestPage() {
   const [answers, setAnswers] =
     useState({})
 
-  const [micState, setMicState] =
-    useState('idle')
-
-  const [transcript, setTranscript] =
-    useState([])
-
   const [
     sessionStartedAt,
     setSessionStartedAt,
@@ -1139,6 +1109,8 @@ export default function TestPage() {
         document.subject || document.filename?.replace(/\.pdf$/i, '') || 'Uploaded Notes'
       ).filter(Boolean)
       const topic = selectedSubjectNames.join(', ')
+      const defaultSubject =
+        selectedSubjectNames.length === 1 ? selectedSubjectNames[0] : 'General'
 
       console.log('SELECTED DOCUMENTS:', selectedDocuments)
       console.log('DOCUMENT IDS USED:', selectedDocumentIds)
@@ -1156,6 +1128,7 @@ export default function TestPage() {
             topic,
             num_questions: questionCount,
             guidelines: customGuidelines.trim() || undefined,
+            mode,
           }),
         }
       )
@@ -1173,7 +1146,8 @@ export default function TestPage() {
       console.log('GENERATE TEST RESPONSE:', data)
 
       let generatedQuestions = normalizeGeneratedQuestions(
-        data?.questions
+        data?.questions,
+        defaultSubject
       )
 
       if (mode === 'quiz') {
@@ -1193,8 +1167,6 @@ export default function TestPage() {
       setQuestions(generatedQuestions.slice(0, questionCount))
       setAnswers({})
       setCurrentQuestionIndex(0)
-      setTranscript([])
-      setMicState('idle')
       setQuizResults(null)
       setMasteryResult(null)
       setVivaResults(null)
@@ -1277,8 +1249,6 @@ export default function TestPage() {
       setQuestions(generated.slice(0, questionCount))
       setAnswers({})
       setCurrentQuestionIndex(0)
-      setTranscript([])
-      setMicState('idle')
       setQuizResults(null)
       setMasteryResult(null)
       setVivaResults(null)
@@ -1338,8 +1308,6 @@ export default function TestPage() {
     setQuestions([])
     setCurrentQuestionIndex(0)
     setAnswers({})
-    setMicState('idle')
-    setTranscript([])
     setSessionStartedAt(null)
     setSessionCompletedAt(null)
     setQuizResults(null)
@@ -1476,42 +1444,78 @@ export default function TestPage() {
     }
   };
 
-  const completedExchangesCount =
-    useMemo(() => {
-      return transcript.filter(
-        (entry) =>
-          entry.studentText !== null
-      ).length
-    }, [transcript])
-
-  const handleVivaComplete = (completedTranscript) => {
+  const handleVivaComplete = async (completedTranscript) => {
     const completedAt = Date.now()
 
     const safeTranscript = Array.isArray(completedTranscript)
-      ? completedTranscript.filter((entry) => entry?.studentText)
+      ? completedTranscript.filter((entry) => entry?.examinerText)
       : []
 
-    const result = createVivaResults(
+    const initialResult = createVivaResults(
       safeTranscript,
       sessionStartedAt,
       completedAt,
       questions.length
     )
 
-    setTranscript(safeTranscript)
-    setVivaResults(result)
+    setVivaResults(initialResult)
     setSessionCompletedAt(completedAt)
     setSessionState('results')
 
-    // Viva answers are not auto-graded, so a substantive spoken/typed answer
-    // (8+ words) counts as a correct recall and a very short one as a miss.
-    saveMasteryUpdates(
+    const studentId = user?.student_id || user?.id
+    const topicLabel = selectedSubjectNames.join(', ') || 'General'
+
+    // Persist viva session & exchanges to backend (non-blocking for UI transition)
+    if (safeTranscript.length > 0) {
+      fetch(`${API_URL}/api/v1/viva/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: studentId || undefined,
+          topic: topicLabel,
+          started_at_ms: sessionStartedAt,
+          completed_at_ms: completedAt,
+          exchanges: safeTranscript.map((entry, idx) => ({
+            question_number: entry.questionNumber || idx + 1,
+            question: entry.examinerText,
+            answer: entry.studentText || '',
+            topic: entry.category || 'General',
+            subject: entry.subjectName || 'General',
+            expected_answer: entry.expectedAnswer || '',
+            evaluation: entry.evaluation || {
+              score: entry.score ?? 0,
+              verdict: entry.verdict || 'incorrect',
+              is_correct: Boolean(entry.isCorrect),
+              feedback: entry.feedback || '',
+              strengths: entry.strengths || [],
+              areas_to_improve: entry.areasToImprove || [],
+            },
+          })),
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.summary) {
+            setVivaResults(
+              createVivaResults(
+                safeTranscript,
+                sessionStartedAt,
+                completedAt,
+                questions.length,
+                data.summary
+              )
+            )
+          }
+        })
+        .catch((err) => console.warn('Viva session persistence skipped:', err))
+    }
+
+    // Update BKT mastery using real evaluation correctness
+    await saveMasteryUpdates(
       safeTranscript.map((entry) => ({
         subject: entry.subjectName || 'General',
         topic: entry.category || 'General',
-        isCorrect:
-          String(entry.studentText || '').trim().split(/\s+/).length >= 8 &&
-          entry.studentText !== 'Student response recorded.',
+        isCorrect: Boolean(entry.isCorrect ?? entry.evaluation?.is_correct),
       }))
     )
   }
@@ -2643,338 +2647,12 @@ export default function TestPage() {
         'results' &&
       mode === 'viva' &&
       vivaResults ? (
-      <ResultsShell
-        title="Viva Results"
-        eyebrow="Practice Complete"
+      <VivaResultsView
+        results={vivaResults}
+        computedMastery={computedMastery}
         onReset={resetToSetup}
-        summaryCards={[
-          {
-            title:
-              'Overall Performance',
-            value:
-              vivaResults.performanceLabel,
-            subtitle:
-              'Qualitative viva assessment',
-            accent: true,
-          },
-          {
-            title: 'Strengths',
-            value:
-              vivaResults.strengths.length,
-            subtitle:
-              'Areas showing solid articulation',
-          },
-          {
-            title:
-              'Areas To Improve',
-            value:
-              vivaResults.areasToImprove.length,
-            subtitle:
-              'Focus points for the next session',
-          },
-          {
-            title: 'Time Elapsed',
-            value:
-              formatDuration(
-                vivaResults.timeElapsedSeconds
-              ),
-            subtitle:
-              'Total active viva time',
-          },
-        ]}
-        footerNote={{
-          left: 'Transcript entries expand to show the full examiner prompt and student response.',
-          right: `${vivaResults.reviewedCount} exchanges reviewed`,
-        }}
-      >
-        <Row className="g-3 mb-4">
-          <Col lg={6}>
-            <Card
-              className="panel-surface h-100"
-              body
-              style={{ padding: 18 }}
-            >
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.14em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Strengths
-              </div>
-
-              <ul
-                className="m-0 ps-3"
-                style={{
-                  color:
-                    '#e2e8f0',
-                  lineHeight:
-                    1.7,
-                }}
-              >
-                {Array.isArray(
-                  vivaResults.strengths
-                ) &&
-                  vivaResults.strengths.map(
-                    (item) => (
-                      <li key={item}>
-                        {item}
-                      </li>
-                    )
-                  )}
-              </ul>
-            </Card>
-          </Col>
-
-          <Col lg={6}>
-            <Card
-              className="panel-surface h-100"
-              body
-              style={{ padding: 18 }}
-            >
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.14em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Areas To Improve
-              </div>
-
-              <ul
-                className="m-0 ps-3"
-                style={{
-                  color:
-                    '#e2e8f0',
-                  lineHeight:
-                    1.7,
-                }}
-              >
-                {Array.isArray(
-                  vivaResults.areasToImprove
-                ) &&
-                  vivaResults.areasToImprove.map(
-                    (item) => (
-                      <li key={item}>
-                        {item}
-                      </li>
-                    )
-                  )}
-              </ul>
-            </Card>
-          </Col>
-        </Row>
-
-        <Card className="panel-surface p-4 p-xl-5">
-          <div className="d-flex align-items-center justify-content-between gap-3 mb-4">
-            <div>
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.16em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Transcript Review
-              </div>
-
-              <h3
-                className="m-0 fw-semibold"
-                style={{
-                  fontSize: 28,
-                  color:
-                    '#f8fafc',
-                }}
-              >
-                Examiner and student
-                exchanges
-              </h3>
-            </div>
-
-            <Badge className="summary-badge rounded-pill px-3 py-2">
-              Viva Mode
-            </Badge>
-          </div>
-
-          <div className="d-flex flex-column gap-3">
-            {Array.isArray(
-              vivaResults.transcript
-            ) &&
-            vivaResults.transcript.length ? (
-              vivaResults.transcript.map(
-                (entry) => {
-                  const expanded =
-                    Boolean(
-                      expandedRows[
-                        entry.id
-                      ]
-                    )
-
-                  return (
-                    <div
-                      key={entry.id}
-                      className="review-row"
-                    >
-                      <button
-                        type="button"
-                        className="review-toggle w-100 border-0 bg-transparent text-start text-light p-3 p-md-4"
-                        onClick={() =>
-                          toggleExpandedRow(
-                            entry.id
-                          )
-                        }
-                        style={{
-                          outline:
-                            'none',
-                        }}
-                      >
-                        <div className="d-flex align-items-start justify-content-between gap-3">
-                          <div className="flex-grow-1">
-                            <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
-                              <Badge className="summary-badge rounded-pill px-3 py-2">
-                                {
-                                  entry.subjectName
-                                }
-                              </Badge>
-
-                              <Badge className="summary-badge rounded-pill px-3 py-2">
-                                {
-                                  entry.category
-                                }
-                              </Badge>
-                            </div>
-
-                            <div
-                              className="fw-semibold mb-2"
-                              style={{
-                                color:
-                                  '#f8fafc',
-                              }}
-                            >
-                              Examiner:{' '}
-                              {
-                                entry.examinerText
-                              }
-                            </div>
-
-                            <div
-                              style={{
-                                color:
-                                  '#8a94a6',
-                              }}
-                            >
-                              Student:{' '}
-                              {
-                                entry.studentText
-                              }
-                            </div>
-                          </div>
-
-                          <i
-                            className={`bi ${
-                              expanded
-                                ? 'bi-chevron-up'
-                                : 'bi-chevron-down'
-                            }`}
-                            aria-hidden="true"
-                            style={{
-                              color:
-                                '#8a94a6',
-                              fontSize: 18,
-                            }}
-                          />
-                        </div>
-                      </button>
-
-                      <Collapse
-                        in={expanded}
-                      >
-                        <div>
-                          <div className="px-3 px-md-4 pb-4 pt-0">
-                            <hr className="soft-divider my-0 mb-3" />
-
-                            <div
-                              style={{
-                                color:
-                                  '#e2e8f0',
-                                lineHeight:
-                                  1.6,
-                              }}
-                            >
-                              <div className="mb-2">
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Source:
-                                </span>{' '}
-                                {
-                                  entry.sourceLabel
-                                }
-                              </div>
-
-                              <div className="mb-2">
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Examiner
-                                  prompt:
-                                </span>{' '}
-                                {
-                                  entry.examinerText
-                                }
-                              </div>
-
-                              <div>
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Student
-                                  response:
-                                </span>{' '}
-                                {
-                                  entry.studentText
-                                }
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </Collapse>
-                    </div>
-                  )
-                }
-              )
-            ) : (
-              <div
-                className="panel-surface p-4 text-center"
-                style={{
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                No transcript exchanges
-                were recorded.
-              </div>
-            )}
-          </div>
-        </Card>
-      </ResultsShell>
+        resetLabel="Return to Home"
+      />
     ) : null
 
   return (
@@ -3075,6 +2753,9 @@ export default function TestPage() {
           <VivaRoom
             questions={questions}
             initialQuestionIndex={currentQuestionIndex}
+            studentId={user?.student_id || user?.id || null}
+            documentIds={selectedSubjects}
+            elapsedLabel={elapsedLabel}
             onComplete={handleVivaComplete}
           />
         ) : null}

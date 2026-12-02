@@ -172,6 +172,43 @@ class LLMService:
             )
             return None
 
+    def _extract_json_object(
+        self,
+        content: str
+    ) -> Optional[Dict]:
+
+        if not content:
+            logger.error("Gemini returned empty content.")
+            return None
+
+        content = content.strip()
+        content = re.sub(
+            r"```json\s*",
+            "",
+            content,
+            flags=re.IGNORECASE,
+        )
+        content = content.replace("`", "").strip()
+
+        start = content.find("{")
+        end = content.rfind("}")
+
+        if start == -1 or end == -1 or end <= start:
+            logger.error("No JSON object found in Gemini response.")
+            return None
+
+        json_text = content[start:end + 1].strip()
+
+        try:
+            parsed = json.loads(json_text)
+            if not isinstance(parsed, dict):
+                logger.error("Parsed JSON is not an object.")
+                return None
+            return parsed
+        except json.JSONDecodeError as e:
+            logger.error(f"JSON object parsing failed: {e}")
+            return None
+
     # ============================================================
     # VALIDATE QUESTION
     # ============================================================
@@ -542,6 +579,124 @@ STUDY MATERIAL:
 
 
     # ============================================================
+    # GENERATE VIVA QUESTIONS
+    # ============================================================
+
+    def generate_viva_questions(
+        self,
+        context_text: str,
+        num_questions: int = 5,
+        guidelines: Optional[str] = None,
+    ) -> List[Dict]:
+
+        num_questions = max(1, min(num_questions, 15))
+
+        if not context_text or not context_text.strip():
+            logger.error("Context text is empty for viva generation.")
+            return []
+
+        context_text = context_text.strip()
+        max_chars = min(10000, max(3500, num_questions * 1000))
+        if len(context_text) > max_chars:
+            context_text = context_text[:max_chars]
+
+        if self.llm is None:
+            logger.error("Gemini LLM is not initialized.")
+            return []
+
+        guidelines_instruction = ""
+        if guidelines and guidelines.strip():
+            guidelines_instruction = f"""
+12. CUSTOM TEACHER / STUDENT GUIDELINES:
+Strictly incorporate these specific session constraints/focus areas:
+"{guidelines.strip()}"
+"""
+
+        prompt = f"""
+You are an expert oral examiner preparing a spoken viva examination.
+
+Create EXACTLY {num_questions} clear, conceptual open-ended viva questions
+using ONLY the study material provided below.
+
+STRICT RULES:
+1. Generate EXACTLY {num_questions} questions.
+2. Every question MUST be directly grounded in the study material.
+3. Ask conversational, oral-exam questions (e.g., "What is...", "Why does...", "How does...", "Explain...").
+4. Do NOT write multiple-choice phrasing such as "Which of the following...".
+5. Do NOT include multiple-choice options.
+6. Do NOT ask generic filler questions ("What is the main topic?", "What does the document discuss?").
+7. Do NOT repeat questions.
+8. Include a concise, accurate expected oral answer ("correct_answer") and a brief "explanation" covering key points the student should mention.
+9. Return ONLY a valid JSON array.
+10. Do NOT use Markdown or ```json fences.
+11. Do NOT add text before or after the JSON array.{guidelines_instruction}
+
+Each object MUST contain:
+- "topic"
+- "question_text"
+- "correct_answer"
+- "explanation"
+- "source_citation"
+
+Return format:
+[
+  {{
+    "topic": "Context Switching",
+    "question_text": "What happens to the current process state during a context switch?",
+    "correct_answer": "The operating system saves the current process's state in its Process Control Block (PCB) and loads the saved state of the next scheduled process.",
+    "explanation": "Saving registers, program counter, and state into the PCB allows the interrupted process to resume seamlessly later.",
+    "source_citation": "Operating System Notes, Page 10"
+  }}
+]
+
+STUDY MATERIAL:
+
+{context_text}
+"""
+
+        try:
+            response = self.llm.invoke(prompt)
+            content = self._extract_response_text(response)
+            raw_questions = self._extract_json_array(content)
+            if not raw_questions:
+                return []
+
+            valid_questions = []
+            seen_questions = set()
+
+            for item in raw_questions:
+                if not isinstance(item, dict):
+                    continue
+                topic = str(item.get("topic") or "General").strip()
+                q_text = str(item.get("question_text") or item.get("question") or "").strip()
+                correct = str(item.get("correct_answer") or item.get("expected_answer") or "").strip()
+                explanation = str(item.get("explanation") or correct).strip()
+                citation = str(item.get("source_citation") or "Study Notes").strip()
+
+                if not q_text or not correct:
+                    continue
+
+                norm = re.sub(r"\s+", " ", q_text.lower()).strip()
+                if norm in seen_questions:
+                    continue
+                seen_questions.add(norm)
+
+                valid_questions.append({
+                    "topic": topic or "General",
+                    "question_text": q_text,
+                    "options": [],
+                    "correct_answer": correct,
+                    "expected_answer": correct,
+                    "explanation": explanation,
+                    "source_citation": citation,
+                })
+
+            return valid_questions[:num_questions]
+        except Exception as e:
+            logger.error(f"Gemini viva question generation failed: {e}", exc_info=True)
+            return []
+
+    # ============================================================
     # EVALUATE VIVA ANSWER
     # ============================================================
 
@@ -551,46 +706,75 @@ STUDY MATERIAL:
         question: str,
         answer: str,
         topic: str = "General",
-    ) -> Dict:
-        
-        if not answer.strip():
+        expected_answer: str = "",
+        explanation: str = "",
+    ) -> Optional[Dict]:
+
+        if not answer or not answer.strip():
+            ref = (expected_answer or explanation or "").strip()
             return {
                 "score": 0,
+                "verdict": "incorrect",
                 "is_correct": False,
-                "feedback": "No answer provided.",
+                "feedback": "No answer was provided for this question.",
+                "expected_answer": ref,
                 "strengths": [],
-                "areas_to_improve": ["Provide a complete answer"]
+                "areas_to_improve": ["Provide a spoken or typed explanation for this question."],
+                "missing_concepts": [],
             }
 
+        if self.llm is None:
+            return None
+
+        trimmed_context = (context or "").strip()
+        if len(trimmed_context) > 4000:
+            trimmed_context = trimmed_context[:4000]
+
+        reference_answer = "\n".join(
+            part for part in [expected_answer.strip(), explanation.strip()] if part
+        )
+
         prompt = f'''
-You are an expert examiner evaluating a student's answer in a viva (oral exam).
-Evaluate the student's answer against the context provided.
-Be fair and encouraging, but accurate.
+You are a fair, supportive oral-exam (viva) examiner evaluating a student's spoken answer.
+Grade conceptual understanding against the Reference Answer and Reference Context — NEVER require exact textbook wording.
+
+IMPORTANT GRADING RULES:
+1. Spoken viva answers are NOT expected to match the Reference Answer word-for-word or use exact textbook notation (for example, saying "reduces s value by one" or "decreases it by 1" is just as valid as "s.value = s.value - 1"; saying "waits" or "pauses" is valid for "blocked/suspended").
+2. Answers come from Speech-to-Text, so ignore missing punctuation and forgive obvious phonetic transcription quirks (e.g. "s dot value" for "s.value", "one" for "1", "straight" for "state") when the intended meaning is clear.
+3. Evaluate primarily against what the Question actually asks. If the student accurately answers what the question asked (e.g. what happens to s.value) without reciting extra background sentences from the notes, still mark it "correct" (7-9/10) and optionally mention the extra detail as a tip.
+4. Do NOT reward simply echoing words from the question, repeating the same phrase, or giving factually wrong/unrelated statements (e.g. "downgrade the operating system" for semaphore Down). Mark wrong or unrelated answers "incorrect" (0-3).
+5. Scoring scale out of 10:
+   - 7 to 10: "correct" (is_correct: true) — student captures the core concept accurately in their own words (even if phrasing is informal or concise).
+   - 4 to 6: "partially_correct" (is_correct: false) — captures a meaningful piece of the answer but misses a core part of what was asked or mixes in an inaccuracy.
+   - 0 to 3: "incorrect" (is_correct: false) — factually wrong, off-topic, contradictory, or merely echoes the question.
 
 Topic: {topic}
 Question: {question}
 Student's Answer: {answer}
 
-Reference Context:
-{context}
+Reference Answer / Key Points:
+{reference_answer or "Use the Reference Context below."}
 
-Respond in pure JSON format only, with no markdown formatting or \\\json block.
+Reference Context from Study Material:
+{trimmed_context or "None provided; evaluate against the Reference Answer above."}
+
+Respond in pure JSON format only, with no markdown formatting or ```json block.
 The JSON must contain exactly these fields:
-- "score": A number out of 10 based on accuracy and completeness.
-- "is_correct": Boolean (true if score >= 5, false otherwise).
-- "feedback": A 1-2 sentence response directly to the student explaining what they got right or wrong.
-- "strengths": An array of up to 2 short strings pointing out good aspects of their answer.
-- "areas_to_improve": An array of up to 2 short strings pointing out missing details or errors.
+- "score": Number from 0 to 10.
+- "verdict": One of "correct", "partially_correct", or "incorrect".
+- "is_correct": Boolean (true if score >= 7, false otherwise).
+- "feedback": 1-3 clear sentences directly telling the student what they got right, what was incorrect or missing, and how to refine it.
+- "expected_answer": A concise 1-3 sentence model viva answer grounded in the study material.
+- "strengths": Array of up to 3 short strings noting what the student got right (empty array [] if nothing accurate).
+- "areas_to_improve": Array of up to 3 short specific strings describing errors or missing details (empty array [] only if score >= 9.5).
+- "missing_concepts": Array of up to 3 short key terms/ideas omitted by the student.
 '''
         try:
             response = self.llm.invoke(prompt)
             content = self._extract_response_text(response)
-            
-            # Remove markdown if present
-            content = re.sub(r"```json\s*", "", content, flags=re.IGNORECASE)
-            content = content.replace('`', '').strip()
-            
-            evaluation = json.loads(content)
+            evaluation = self._extract_json_object(content)
+            if evaluation is None:
+                raise ValueError("Invalid JSON object returned by Gemini evaluator.")
             return evaluation
         except Exception as e:
             logger.error(f"Error evaluating viva answer: {e}")
@@ -607,6 +791,11 @@ The JSON must contain exactly these fields:
         previous_answer: str,
     ) -> Dict:
 
+        if self.llm is None:
+            return {
+                "question": "Can you explain your previous answer in more detail and give an example?"
+            }
+
         prompt = f'''
 You are an expert examiner conducting a viva (oral exam).
 The student just answered a question. Generate the next question.
@@ -619,18 +808,16 @@ Context:
 Previous Question: {previous_question}
 Student's Answer: {previous_answer}
 
-Respond in pure JSON format only, with no markdown formatting or \\\json block.
+Respond in pure JSON format only, with no markdown formatting or ```json block.
 The JSON must contain exactly this field:
 - "question": The question string to ask the student.
 '''
         try:
             response = self.llm.invoke(prompt)
             content = self._extract_response_text(response)
-            
-            content = re.sub(r"```json\s*", "", content, flags=re.IGNORECASE)
-            content = content.replace('`', '').strip()
-            
-            result = json.loads(content)
+            result = self._extract_json_object(content)
+            if result is None:
+                raise ValueError("Invalid JSON object returned for follow-up.")
             return result
         except Exception as e:
             logger.error(f"Error generating viva follow-up: {e}")

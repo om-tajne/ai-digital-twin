@@ -1002,6 +1002,80 @@ except Exception:
     pass
 
 
+def adapt_question_for_viva(question: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert an MCQ/curated question into an oral-exam-ready viva question."""
+    q = dict(question)
+    text = str(q.get("question_text") or q.get("question") or "").strip()
+    if text:
+        text = re.sub(
+            r"\bWhich of the following are\b",
+            "What are",
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\bWhich of the following\b",
+            "Which",
+            text,
+            flags=re.IGNORECASE,
+        )
+        q["question_text"] = text
+
+    correct = str(q.get("correct_answer") or q.get("expected_answer") or "").strip()
+    explanation = str(q.get("explanation") or "").strip()
+    if explanation and correct and correct.lower() not in explanation.lower():
+        q["expected_answer"] = f"{correct}. {explanation}"
+    else:
+        q["expected_answer"] = explanation or correct
+    return q
+
+
+def sample_viva_questions_for_documents(
+    documents: List[Any],
+    num_questions: int = 10,
+    guidelines: Optional[str] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """Fast pool lookup for viva mode (dedicated viva cache first, else adapted curated/quiz pools)."""
+    if not documents:
+        return None
+
+    if guidelines and guidelines.strip():
+        g_hash = hashlib.md5(guidelines.strip().lower().encode("utf-8")).hexdigest()[:12]
+        doc_str = "-".join(sorted(str(getattr(d, "document_id", d)) for d in documents))
+        cached = get_cached_pool(f"viva_pool:guidelines:{doc_str}:{g_hash}")
+        if cached and len(cached) >= min(num_questions, 5):
+            shuffled = [adapt_question_for_viva(q) for q in cached]
+            random.shuffle(shuffled)
+            return shuffled[:num_questions]
+        return None
+
+    # Check if every doc has a dedicated viva_pool cache
+    viva_pools: List[List[Dict[str, Any]]] = []
+    for doc in documents:
+        doc_id = str(getattr(doc, "document_id", ""))
+        pool = get_cached_pool(f"viva_pool:doc:{doc_id}") if doc_id else []
+        if pool:
+            subj = getattr(doc, "subject", None) or (getattr(doc, "filename", "") or "").removesuffix(".pdf") or "General"
+            viva_pools.append([{**adapt_question_for_viva(q), "subject": q.get("subject") or subj} for q in pool])
+
+    if len(viva_pools) == len(documents):
+        flattened = [item for p in viva_pools for item in p]
+        random.shuffle(flattened)
+        if len(flattened) >= min(num_questions, 5):
+            return flattened[:num_questions]
+
+    # Fallback to fast curated / quiz pools adapted for oral viva
+    fast_quiz = sample_questions_for_documents(
+        documents=documents,
+        num_questions=num_questions,
+        guidelines=guidelines,
+    )
+    if fast_quiz:
+        return [adapt_question_for_viva(q) for q in fast_quiz]
+
+    return None
+
+
 def sample_questions_for_documents(
     documents: List[Any],
     num_questions: int = 10,
@@ -1034,6 +1108,7 @@ def sample_questions_for_documents(
         doc_id = str(getattr(doc, "document_id", ""))
         filename = getattr(doc, "filename", "") or ""
         subject = getattr(doc, "subject", "") or ""
+        doc_subject = subject or (filename[:-4] if filename.lower().endswith(".pdf") else filename) or "General"
 
         # 1. Try Redis document-specific pool
         pool = []
@@ -1055,8 +1130,8 @@ def sample_questions_for_documents(
             pool = get_curated_pool_for_subject_or_file(subject)
 
         if pool:
-            # Copy and shuffle this doc's questions
-            p_copy = list(pool)
+            # Copy and shuffle this doc's questions, enriching subject without mutating shared pools
+            p_copy = [{**q, "subject": q.get("subject") or doc_subject} for q in pool]
             random.shuffle(p_copy)
             doc_pools.append(p_copy)
 
