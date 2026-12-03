@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 import tempfile
 import hashlib
@@ -1193,6 +1194,12 @@ def delete_document(
         db.delete(document)
 
         db.commit()
+
+        try:
+            from app.services.question_pool_service import invalidate_document_pools
+            invalidate_document_pools(document_uuid, current_student.student_id)
+        except Exception as pool_err:
+            logger.warning(f"Failed to invalidate pools on document delete: {pool_err}")
 
         return {
             "success": True,
@@ -2423,6 +2430,70 @@ async def viva_websocket_endpoint(
 # 3. General RAG fallback
 # ============================================================
 
+_GUIDELINE_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "ask", "at", "based", "be", "by", "conceptual",
+    "constraints", "difficult", "difficulty", "easy", "exam", "focus", "for", "from",
+    "generate", "hard", "in", "is", "make", "mcq", "mcqs", "medium", "notes", "of",
+    "on", "only", "or", "please", "question", "questions", "session", "test", "the",
+    "these", "this", "to", "topic", "topics", "viva", "with", "about",
+})
+
+
+def _select_chunks_for_document(
+    db: Session,
+    student_uuid: uuid.UUID,
+    document_id: uuid.UUID,
+    guidelines: Optional[str] = None,
+    limit: int = 6,
+) -> List[str]:
+    """Select up to `limit` non-empty chunks for a student's document, prioritizing guideline keyword matches."""
+    has_guidelines = bool(guidelines and guidelines.strip())
+    fetch_limit = 60 if has_guidelines else limit
+
+    chunks = (
+        db.query(KnowledgeChunk)
+        .filter(
+            KnowledgeChunk.student_id == student_uuid,
+            KnowledgeChunk.document_id == document_id,
+        )
+        .limit(fetch_limit)
+        .all()
+    )
+    valid_texts = [
+        c.text_content
+        for c in (chunks or [])
+        if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
+    ]
+    if not valid_texts or not has_guidelines:
+        return valid_texts[:limit]
+
+    raw_tokens = re.findall(r"[a-z0-9]+", guidelines.lower())
+    keywords = [
+        tok for tok in dict.fromkeys(raw_tokens)
+        if len(tok) >= 2 and tok not in _GUIDELINE_STOPWORDS
+    ]
+    if not keywords:
+        return valid_texts[:limit]
+
+    scored = []
+    for idx, text in enumerate(valid_texts):
+        lower_text = text.lower()
+        hits = sum(
+            1
+            for kw in keywords
+            if re.search(rf"\b{re.escape(kw)}s?\b", lower_text) or (len(kw) >= 4 and kw in lower_text)
+        )
+        if hits > 0:
+            scored.append((hits, idx, text))
+
+    if not scored:
+        return valid_texts[:limit]
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    top_indices = sorted(item[1] for item in scored[:limit])
+    return [valid_texts[i] for i in top_indices]
+
+
 @router.post("/tests/generate")
 def generate_test(
     req: GenerateTestRequest,
@@ -2522,21 +2593,13 @@ def generate_test(
 
         doc_chunks_map = {}
         for document in documents:
-            chunks = (
-                db.query(KnowledgeChunk)
-                .filter(
-                    KnowledgeChunk.student_id == student_uuid,
-                    KnowledgeChunk.document_id == document.document_id,
-                )
-                .limit(6)
-                .all()
+            doc_chunks_map[str(document.document_id)] = _select_chunks_for_document(
+                db=db,
+                student_uuid=student_uuid,
+                document_id=document.document_id,
+                guidelines=req.guidelines,
+                limit=6,
             )
-            valid_texts = [
-                c.text_content
-                for c in (chunks or [])
-                if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
-            ]
-            doc_chunks_map[str(document.document_id)] = valid_texts
 
         has_real_chunks = any(doc_chunks_map.values())
         llm_ready = bool(getattr(llm, "llm", None))
@@ -2558,6 +2621,7 @@ def generate_test(
                     num_questions=req.num_questions,
                     guidelines=req.guidelines,
                     include_curated=allow_curated_fallback,
+                    student_id=str(student_uuid),
                 )
                 if is_viva_mode
                 else sample_questions_for_documents(
@@ -2565,6 +2629,7 @@ def generate_test(
                     num_questions=req.num_questions,
                     guidelines=req.guidelines,
                     include_curated=allow_curated_fallback,
+                    student_id=str(student_uuid),
                 )
             )
             if fast_questions and len(fast_questions) >= min(req.num_questions, 5):
@@ -2632,6 +2697,7 @@ def generate_test(
                 req.topic,
                 req.num_questions,
                 include_curated=allow_curated_topic,
+                guidelines=req.guidelines,
             )
             if fast_topic and len(fast_topic) >= min(5, req.num_questions):
                 logger.info(f"Serving {len(fast_topic)} instant questions for topic '{req.topic}'.")
@@ -2786,23 +2852,27 @@ def generate_test(
             for q in questions
         ]
 
-    # Cache newly generated questions for instant reuse
+    # Cache newly generated questions for instant reuse (strictly scoped by student & guidelines)
     try:
-        import hashlib
-        from app.services.question_pool_service import save_cached_pool
-        pool_prefix = "viva_pool" if is_viva_mode else "quiz_pool"
-        if document_ids and 'documents' in locals() and documents:
-            for doc in documents:
-                save_cached_pool(f"{pool_prefix}:doc:{doc.document_id}", questions)
-                if doc.filename and not is_viva_mode:
-                    save_cached_pool(f"quiz_pool:filename:{doc.filename}", questions)
-            if req.guidelines and req.guidelines.strip():
-                g_hash = hashlib.md5(req.guidelines.strip().lower().encode("utf-8")).hexdigest()[:12]
-                doc_str = "-".join(sorted(str(d.document_id) for d in documents))
-                save_cached_pool(f"{pool_prefix}:guidelines:{doc_str}:{g_hash}", questions)
+        from app.services.question_pool_service import (
+            save_document_question_pool,
+            save_topic_pool,
+        )
+        if document_ids and "documents" in locals() and documents:
+            save_document_question_pool(
+                documents=documents,
+                questions=questions,
+                is_viva_mode=is_viva_mode,
+                guidelines=req.guidelines,
+                student_id=str(student_uuid),
+            )
         elif req.topic and not document_ids and not is_viva_mode:
-            from app.services.question_pool_service import save_topic_pool
-            save_topic_pool(str(student_uuid), req.topic, questions)
+            save_topic_pool(
+                str(student_uuid),
+                req.topic,
+                questions,
+                guidelines=req.guidelines,
+            )
     except Exception as save_err:
         logger.warning(f"Failed to cache generated questions: {save_err}")
 
