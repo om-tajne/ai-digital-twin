@@ -1,3 +1,5 @@
+import { authFetch } from '../utils/authFetch'
+
 const NODE_API_URL = import.meta.env.VITE_NODE_API_URL || 'http://localhost:5000'
 const FASTAPI_URL = import.meta.env.VITE_FASTAPI_URL || 'http://localhost:8000'
 
@@ -25,7 +27,7 @@ export async function checkFastAPIHealth() {
 
 export async function fetchStudents() {
   try {
-    const res = await fetch(`${NODE_API_URL}/api/students`)
+    const res = await authFetch(`${NODE_API_URL}/api/students`)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
   } catch (err) {
@@ -76,7 +78,7 @@ export async function loginStudent(email, password) {
 
 export async function fetchFastAPIChunks() {
   try {
-    const res = await fetch(`${FASTAPI_URL}/api/v1/chunks`)
+    const res = await authFetch(`${FASTAPI_URL}/api/v1/chunks`)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
   } catch (err) {
@@ -93,7 +95,7 @@ export async function uploadPdfDocument(file, studentId = null) {
       formData.append('student_id', studentId)
     }
 
-    const res = await fetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
+    const res = await authFetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
       method: 'POST',
       body: formData,
     })
@@ -111,7 +113,7 @@ export async function uploadPdfDocument(file, studentId = null) {
 
 export async function getTaskStatus(taskId) {
   try {
-    const res = await fetch(`${FASTAPI_URL}/api/v1/task-status/${taskId}`)
+    const res = await authFetch(`${FASTAPI_URL}/api/v1/task-status/${taskId}`)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
   } catch (err) {

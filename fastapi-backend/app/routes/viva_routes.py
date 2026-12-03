@@ -3,12 +3,13 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     WebSocket,
     WebSocketDisconnect,
 )
@@ -24,6 +25,11 @@ from database.models import (
     VivaExchange,
 )
 
+from app.services.auth_service import (
+    assert_student_access,
+    decode_student_token,
+    get_current_student,
+)
 from app.services.viva_service import get_viva_service
 from app.services.stt_service import get_stt_service
 from app.services.tts_service import get_tts_service
@@ -71,6 +77,54 @@ class StartVivaRequest(BaseModel):
 
 class EndVivaRequest(BaseModel):
     session_id: str
+    draft_answer: Optional[str] = None
+
+
+class EvaluateVivaAnswerRequest(BaseModel):
+    student_id: Optional[str] = None
+    document_ids: Optional[List[str]] = None
+    question: str
+    answer: str
+    topic: Optional[str] = "General"
+    subject: Optional[str] = "General"
+    expected_answer: Optional[str] = ""
+    explanation: Optional[str] = ""
+    source_label: Optional[str] = ""
+
+
+class EvaluateVivaBatchItem(BaseModel):
+    question_number: int = 1
+    question: str
+    answer: str = ""
+    topic: Optional[str] = "General"
+    subject: Optional[str] = "General"
+    expected_answer: Optional[str] = ""
+    explanation: Optional[str] = ""
+    source_label: Optional[str] = ""
+
+
+class EvaluateVivaBatchRequest(BaseModel):
+    student_id: Optional[str] = None
+    document_ids: Optional[List[str]] = None
+    items: List[EvaluateVivaBatchItem] = []
+
+
+class CompleteVivaExchangeItem(BaseModel):
+    question_number: int = 1
+    question: str
+    answer: str = ""
+    topic: Optional[str] = "General"
+    subject: Optional[str] = "General"
+    expected_answer: Optional[str] = ""
+    evaluation: Dict[str, Any] = {}
+
+
+class CompleteVivaRequest(BaseModel):
+    student_id: Optional[str] = None
+    topic: Optional[str] = "General"
+    started_at_ms: Optional[float] = None
+    completed_at_ms: Optional[float] = None
+    exchanges: List[CompleteVivaExchangeItem] = []
 
 
 # ============================================================
@@ -182,39 +236,53 @@ def get_context(
 # ============================================================
 
 def persist_viva_session_to_db(session: Dict[str, Any], summary: Dict[str, Any]):
+    if session.get("_persisted") or not session.get("exchanges"):
+        return
     db = SessionLocal()
     try:
-        from datetime import datetime
-        
+        from datetime import datetime, timezone
+
+        student_uuid = uuid.UUID(str(session["student_id"]))
+        student = db.query(Student).filter(Student.student_id == student_uuid).first()
+        if not student:
+            return
+
+        session_uuid = uuid.UUID(str(session["session_id"]))
+        started_ts = session.get("started_at") or time.time()
+        completed_ts = session.get("completed_at") or time.time()
+
         db_session = VivaSession(
-            session_id=uuid.UUID(session["session_id"]),
-            student_id=uuid.UUID(session["student_id"]),
-            topic=session.get("topic", "General"),
+            session_id=session_uuid,
+            student_id=student_uuid,
+            topic=session.get("topic") or "General",
             status="completed",
-            started_at=datetime.fromtimestamp(session["started_at"]),
-            completed_at=datetime.now(),
+            started_at=datetime.fromtimestamp(started_ts, tz=timezone.utc),
+            completed_at=datetime.fromtimestamp(completed_ts, tz=timezone.utc),
             average_score=summary.get("average_score", 0),
             performance_label=summary.get("performance_label", ""),
             summary_feedback=json.dumps({
                 "strengths": summary.get("strengths", []),
-                "areas_to_improve": summary.get("areas_to_improve", [])
-            })
+                "areas_to_improve": summary.get("areas_to_improve", []),
+                "weak_topics": summary.get("weak_topics", []),
+            }),
         )
         db.add(db_session)
-        
+
         for exchange in session.get("exchanges", []):
+            ev = exchange.get("evaluation") or {}
             db_exchange = VivaExchange(
-                session_id=uuid.UUID(session["session_id"]),
+                session_id=session_uuid,
                 question_number=exchange.get("question_number", 0),
                 question=exchange.get("question", ""),
                 answer=exchange.get("answer", ""),
-                topic=exchange.get("topic", "General"),
-                score=exchange.get("evaluation", {}).get("score", 0),
-                feedback=exchange.get("evaluation", {}).get("feedback", "")
+                topic=exchange.get("topic") or "General",
+                score=ev.get("score", 0),
+                feedback=ev.get("feedback", ""),
             )
             db.add(db_exchange)
-            
+
         db.commit()
+        session["_persisted"] = True
     except Exception as e:
         logger.exception("Failed to persist viva session to DB: %s", e)
         db.rollback()
@@ -431,6 +499,8 @@ async def process_student_answer(
         except Exception:
             summary = {"message": "Viva completed."}
 
+        persist_viva_session_to_db(session, summary)
+
         await safe_send(
             websocket,
             {
@@ -550,44 +620,14 @@ async def process_student_answer(
 @router.post("/start")
 def start_viva(
     payload: StartVivaRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
 
     # --------------------------------------------------------
-    # Validate student UUID
+    # Validate student UUID & ownership
     # --------------------------------------------------------
-
-    try:
-
-        student_uuid = uuid.UUID(
-            payload.student_id
-        )
-
-    except (ValueError, AttributeError):
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id.",
-        )
-
-    # --------------------------------------------------------
-    # Validate student
-    # --------------------------------------------------------
-
-    student = (
-        db.query(Student)
-        .filter(
-            Student.student_id == student_uuid
-        )
-        .first()
-    )
-
-    if not student:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found.",
-        )
+    assert_student_access(db, current_student, payload.student_id)
 
     # --------------------------------------------------------
     # Get RAG context
@@ -679,6 +719,7 @@ def start_viva(
 @router.post("/end")
 def end_viva(
     payload: EndVivaRequest,
+    current_student: Student = Depends(get_current_student),
 ):
 
     session = viva_sessions.get(
@@ -692,10 +733,52 @@ def end_viva(
             detail="Viva session not found.",
         )
 
-    session["status"] = "completed"
-    session["websocket"] = None
+    if str(session.get("student_id")) != str(current_student.student_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: you do not own this viva session.",
+        )
 
     viva_service = get_viva_service()
+    draft_answer = str(getattr(payload, "draft_answer", None) or "").strip()
+    if draft_answer and session.get("current_question"):
+        q_num = session.get("question_number", 1)
+        already_recorded = any(
+            ex.get("question_number") == q_num for ex in session.get("exchanges", [])
+        )
+        if not already_recorded:
+            try:
+                evaluation = viva_service.evaluate_answer(
+                    session["context"],
+                    session["current_question"],
+                    draft_answer,
+                    session.get("current_topic") or "General",
+                )
+            except Exception as exc:
+                logger.warning("Draft evaluation fallback on /viva/end: %s", exc)
+                evaluation = {
+                    "score": 0,
+                    "max_score": 10,
+                    "verdict": "incorrect",
+                    "is_correct": False,
+                    "feedback": "Answer saved on early exit.",
+                    "strengths": [],
+                    "areas_to_improve": [],
+                }
+            session["exchanges"].append(
+                {
+                    "question_number": q_num,
+                    "question": session["current_question"],
+                    "answer": draft_answer,
+                    "topic": session.get("current_topic") or "General",
+                    "evaluation": evaluation,
+                    "timestamp": time.time(),
+                }
+            )
+
+    session["status"] = "completed"
+    session["completed_at"] = time.time()
+    session["websocket"] = None
 
     try:
 
@@ -711,16 +794,245 @@ def end_viva(
         )
 
         summary = {
+            "total_questions": len(session.get("exchanges", [])),
+            "average_score": 0,
+            "accuracy_percentage": 0,
+            "performance_label": (
+                "No Attempts" if not session.get("exchanges") else "Completed Early"
+            ),
             "message": "Viva completed.",
-            "error": "Summary generation failed.",
         }
+
+    persist_viva_session_to_db(session, summary)
 
     return {
         "success": True,
         "session_id": session["session_id"],
         "status": "completed",
+        "persisted": bool(session.get("_persisted")),
         "summary": summary,
         "transcript": session["exchanges"],
+    }
+
+
+# ============================================================
+# EVALUATE SINGLE VIVA ANSWER (HTTP REST)
+# Used by the React VivaRoom UI so each spoken/typed answer
+# gets real, immediate AI/grounded grading and feedback.
+# ============================================================
+
+@router.post("/evaluate")
+def evaluate_viva_answer_endpoint(
+    payload: EvaluateVivaAnswerRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if payload.student_id:
+        assert_student_access(db, current_student, payload.student_id)
+    context_parts: List[str] = []
+
+    if payload.student_id:
+        try:
+            student_uuid = uuid.UUID(payload.student_id)
+            doc_uuids = []
+            for raw_doc_id in payload.document_ids or []:
+                try:
+                    doc_uuids.append(uuid.UUID(str(raw_doc_id)))
+                except (ValueError, AttributeError):
+                    continue
+
+            if doc_uuids:
+                chunks = (
+                    db.query(KnowledgeChunk)
+                    .filter(
+                        KnowledgeChunk.student_id == student_uuid,
+                        KnowledgeChunk.document_id.in_(doc_uuids),
+                    )
+                    .limit(4)
+                    .all()
+                )
+                context_parts.extend(
+                    c.text_content for c in chunks if c.text_content
+                )
+            elif not (payload.expected_answer or payload.explanation or "").strip():
+                chunks = (
+                    db.query(KnowledgeChunk)
+                    .filter(KnowledgeChunk.student_id == student_uuid)
+                    .limit(4)
+                    .all()
+                )
+                context_parts.extend(
+                    c.text_content for c in chunks if c.text_content
+                )
+        except (ValueError, AttributeError):
+            pass
+        except Exception as exc:
+            logger.warning("Viva context lookup skipped: %s", exc)
+
+    context = "\n".join(context_parts).strip()
+    viva_service = get_viva_service()
+
+    evaluation = viva_service.evaluate_answer(
+        context=context,
+        question=payload.question,
+        answer=payload.answer,
+        topic=payload.topic or "General",
+        expected_answer=payload.expected_answer or "",
+        explanation=payload.explanation or "",
+    )
+
+    return {
+        "success": True,
+        "evaluation": evaluation,
+    }
+
+
+@router.post("/evaluate-batch")
+async def evaluate_viva_batch_endpoint(
+    payload: EvaluateVivaBatchRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if payload.student_id:
+        assert_student_access(db, current_student, payload.student_id)
+    context_parts: List[str] = []
+
+    if payload.student_id:
+        try:
+            student_uuid = uuid.UUID(payload.student_id)
+            doc_uuids = []
+            for raw_doc_id in payload.document_ids or []:
+                try:
+                    doc_uuids.append(uuid.UUID(str(raw_doc_id)))
+                except (ValueError, AttributeError):
+                    continue
+
+            if doc_uuids:
+                chunks = (
+                    db.query(KnowledgeChunk)
+                    .filter(
+                        KnowledgeChunk.student_id == student_uuid,
+                        KnowledgeChunk.document_id.in_(doc_uuids),
+                    )
+                    .limit(6)
+                    .all()
+                )
+                context_parts.extend(c.text_content for c in chunks if c.text_content)
+        except (ValueError, AttributeError):
+            pass
+        except Exception as exc:
+            logger.warning("Viva batch context lookup skipped: %s", exc)
+
+    context = "\n".join(context_parts).strip()
+    viva_service = get_viva_service()
+
+    async def _grade_one(item: EvaluateVivaBatchItem):
+        return await asyncio.to_thread(
+            viva_service.evaluate_answer,
+            context=context,
+            question=item.question,
+            answer=item.answer,
+            topic=item.topic or "General",
+            expected_answer=item.expected_answer or "",
+            explanation=item.explanation or "",
+        )
+
+    evaluations = await asyncio.gather(*(_grade_one(it) for it in payload.items))
+
+    return {
+        "success": True,
+        "evaluations": list(evaluations),
+    }
+
+
+# ============================================================
+# COMPLETE & PERSIST VIVA SESSION (HTTP REST)
+# ============================================================
+
+@router.post("/complete")
+def complete_viva_session(
+    payload: CompleteVivaRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    if payload.student_id:
+        assert_student_access(db, current_student, payload.student_id)
+    viva_service = get_viva_service()
+    exchange_dicts = [item.model_dump() for item in payload.exchanges]
+    summary = viva_service.generate_summary(exchange_dicts)
+
+    session_id = str(uuid.uuid4())
+    started_at = (
+        payload.started_at_ms / 1000.0
+        if payload.started_at_ms
+        else time.time()
+    )
+    completed_at = (
+        payload.completed_at_ms / 1000.0
+        if payload.completed_at_ms
+        else time.time()
+    )
+
+    if payload.student_id:
+        session_record = {
+            "session_id": session_id,
+            "student_id": payload.student_id,
+            "topic": payload.topic or "General",
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "exchanges": exchange_dicts,
+        }
+        persist_viva_session_to_db(session_record, summary)
+
+    return {
+        "success": True,
+        "session_id": session_id,
+        "summary": summary,
+    }
+
+
+# ============================================================
+# STUDENT VIVA STATS
+# ============================================================
+
+@router.get("/student/{student_id}/stats")
+def get_student_viva_stats(
+    student_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    try:
+        student_uuid = uuid.UUID(student_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student_id.")
+
+    if str(current_student.student_id) != str(student_uuid):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: you can only access your own viva stats.",
+        )
+
+    sessions = (
+        db.query(VivaSession)
+        .filter(VivaSession.student_id == student_uuid)
+        .order_by(VivaSession.completed_at.desc())
+        .all()
+    )
+
+    return {
+        "success": True,
+        "student_id": str(student_uuid),
+        "viva_sessions": len(sessions),
+        "recent_sessions": [
+            {
+                "session_id": str(s.session_id),
+                "topic": s.topic,
+                "average_score": s.average_score,
+                "performance_label": s.performance_label,
+                "completed_at": s.completed_at.isoformat() if s.completed_at else None,
+            }
+            for s in sessions[:10]
+        ],
     }
 
 
@@ -731,6 +1043,7 @@ def end_viva(
 @router.get("/{session_id}")
 def get_viva_session(
     session_id: str,
+    current_student: Student = Depends(get_current_student),
 ):
 
     session = viva_sessions.get(
@@ -742,6 +1055,12 @@ def get_viva_session(
         raise HTTPException(
             status_code=404,
             detail="Viva session not found.",
+        )
+
+    if str(session.get("student_id")) != str(current_student.student_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: you do not own this viva session.",
         )
 
     return {
@@ -763,10 +1082,11 @@ def get_viva_session(
 async def viva_websocket(
     websocket: WebSocket,
     session_id: str,
+    token: Optional[str] = Query(None),
 ):
 
     # --------------------------------------------------------
-    # Validate session BEFORE accepting WebSocket
+    # Validate session & JWT BEFORE accepting WebSocket
     # --------------------------------------------------------
 
     session = viva_sessions.get(
@@ -780,6 +1100,26 @@ async def viva_websocket(
             reason="Viva session not found",
         )
 
+        return
+
+    raw_token = token
+    if not raw_token:
+        auth_header = websocket.headers.get("authorization") or ""
+        if auth_header.startswith("Bearer "):
+            raw_token = auth_header.split(" ", 1)[1].strip()
+
+    if not raw_token:
+        await websocket.close(code=4001, reason="Missing authentication token")
+        return
+
+    try:
+        token_payload = decode_student_token(raw_token)
+    except Exception:
+        await websocket.close(code=4001, reason="Invalid or expired authentication token")
+        return
+
+    if str(token_payload.get("student_id")) != str(session.get("student_id")):
+        await websocket.close(code=4003, reason="Forbidden: session belongs to another student")
         return
 
     # --------------------------------------------------------
@@ -884,6 +1224,8 @@ async def viva_websocket(
                         "message": "Viva timed out."
                     }
 
+                persist_viva_session_to_db(session, summary)
+
                 await safe_send(
                     websocket,
                     {
@@ -969,14 +1311,62 @@ async def viva_websocket(
                 continue
 
             # =================================================
-            # END SESSION
+            # END SESSION (supports both "end" and "end_viva")
             # =================================================
 
-            if message_type == "end":
-
-                session["status"] = "completed"
+            if message_type in ("end", "end_viva"):
 
                 viva_service = get_viva_service()
+                draft_answer = str(
+                    message.get("draft_answer")
+                    or message.get("text")
+                    or message.get("answer")
+                    or ""
+                ).strip()
+
+                if draft_answer and session.get("current_question"):
+                    q_num = session.get("question_number", 1)
+                    already_recorded = any(
+                        ex.get("question_number") == q_num
+                        for ex in session.get("exchanges", [])
+                    )
+                    if not already_recorded:
+                        try:
+                            evaluation = await asyncio.to_thread(
+                                viva_service.evaluate_answer,
+                                session["context"],
+                                session["current_question"],
+                                draft_answer,
+                                session.get("current_topic") or "General",
+                            )
+                        except Exception as eval_exc:
+                            logger.warning(
+                                "Draft answer evaluation failed on early end: %s",
+                                eval_exc,
+                            )
+                            evaluation = {
+                                "score": 0,
+                                "max_score": 10,
+                                "verdict": "incorrect",
+                                "is_correct": False,
+                                "feedback": "Answer recorded before ending the Viva.",
+                                "strengths": [],
+                                "areas_to_improve": [],
+                            }
+
+                        session["exchanges"].append(
+                            {
+                                "question_number": q_num,
+                                "question": session["current_question"],
+                                "answer": draft_answer,
+                                "topic": session.get("current_topic") or "General",
+                                "evaluation": evaluation,
+                                "timestamp": time.time(),
+                            }
+                        )
+
+                session["status"] = "completed"
+                session["completed_at"] = time.time()
 
                 try:
 
@@ -989,14 +1379,25 @@ async def viva_websocket(
                 except Exception:
 
                     summary = {
-                        "message": "Viva completed."
+                        "total_questions": len(session.get("exchanges", [])),
+                        "average_score": 0,
+                        "accuracy_percentage": 0,
+                        "performance_label": (
+                            "No Attempts"
+                            if not session.get("exchanges")
+                            else "Completed Early"
+                        ),
+                        "message": "Viva completed.",
                     }
+
+                persist_viva_session_to_db(session, summary)
 
                 await safe_send(
                     websocket,
                     {
                         "type": "session_ended",
                         "status": "completed",
+                        "persisted": bool(session.get("_persisted")),
                         "summary": summary,
                         "transcript": session[
                             "exchanges"

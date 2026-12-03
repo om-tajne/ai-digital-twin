@@ -1,5 +1,4 @@
-
-import { useState, useEffect, useContext, useMemo, useCallback } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Badge,
@@ -10,19 +9,84 @@ import {
   Spinner,
 } from "react-bootstrap";
 import { AuthContext } from "../context/AuthContext";
+import { FASTAPI_URL } from "../config";
+import { authFetch } from "../utils/authFetch";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_URL = FASTAPI_URL;
 
 export default function StudentProfile() {
   const { user } = useContext(AuthContext);
 
-  const [mastery, setMastery] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-
   const studentId = user?.student_id || user?.id;
+  const [mastery, setMastery] = useState([]);
+  const [loading, setLoading] = useState(Boolean(studentId));
+  const [error, setError] = useState("");
+  const isMountedRef = useRef(true);
 
-  const fetchMastery = useCallback(async () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadMasteryData = useCallback(async (id) => {
+    const response = await authFetch(`${API_URL}/api/v1/mastery/${id}`);
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch mastery data: ${response.status}`);
+    }
+
+    const data = await response.json();
+
+    return Array.isArray(data)
+      ? data
+      : Array.isArray(data.mastery)
+      ? data.mastery
+      : Array.isArray(data.data)
+      ? data.data
+      : [];
+  }, []);
+
+  // Manual refresh (Retry button, window focus)
+  const fetchMastery = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!studentId) {
+        if (!isMountedRef.current) return;
+        setMastery([]);
+        setError("Student ID not found. Please login again.");
+        setLoading(false);
+        return;
+      }
+
+      try {
+        if (!silent) {
+          setLoading(true);
+        }
+        setError("");
+        const masteryData = await loadMasteryData(studentId);
+        if (isMountedRef.current) {
+          setMastery(masteryData);
+        }
+      } catch (err) {
+        console.error("Failed to fetch mastery:", err);
+        if (isMountedRef.current) {
+          setError("Unable to load mastery data. Please try again.");
+          if (!silent) {
+            setMastery([]);
+          }
+        }
+      } finally {
+        if (isMountedRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [studentId, loadMasteryData]
+  );
+
+  // Initial load (cancellation-safe)
+  useEffect(() => {
     if (!studentId) {
       setMastery([]);
       setError("Student ID not found. Please login again.");
@@ -30,51 +94,48 @@ export default function StudentProfile() {
       return;
     }
 
-    try {
-      setLoading(true);
-      setError("");
+    let cancelled = false;
+    setLoading(true);
 
-      const response = await fetch(
-        `${API_URL}/api/v1/mastery/${studentId}`
-      );
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch mastery data: ${response.status}`);
+    (async () => {
+      try {
+        const masteryData = await loadMasteryData(studentId);
+        if (!cancelled) {
+          setMastery(masteryData);
+          setError("");
+        }
+      } catch (err) {
+        console.error("Failed to fetch mastery:", err);
+        if (!cancelled) {
+          setError("Unable to load mastery data. Please try again.");
+          setMastery([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
+    })();
 
-      const data = await response.json();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, loadMasteryData]);
 
-      const masteryData = Array.isArray(data)
-        ? data
-        : Array.isArray(data.mastery)
-        ? data.mastery
-        : Array.isArray(data.data)
-        ? data.data
-        : [];
-
-      setMastery(masteryData);
-    } catch (err) {
-      console.error("Failed to fetch mastery:", err);
-      setError("Unable to load mastery data. Please try again.");
-      setMastery([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [studentId]);
-
+  // Refresh silently when the tab regains focus
   useEffect(() => {
-    fetchMastery();
-  }, [fetchMastery]);
+    if (!studentId) return;
 
-  useEffect(() => {
-    const handleFocus = () => fetchMastery();
+    const handleFocus = () => {
+      if (document.visibilityState === "visible") {
+        fetchMastery({ silent: true });
+      }
+    };
 
     window.addEventListener("focus", handleFocus);
 
     return () => {
       window.removeEventListener("focus", handleFocus);
     };
-  }, [fetchMastery]);
+  }, [studentId, fetchMastery]);
 
   const subjectSummary = useMemo(() => {
     return mastery.reduce((grouped, item) => {
@@ -105,14 +166,10 @@ export default function StudentProfile() {
       Number(item.total_questions) > 0
     ) {
       value =
-        (Number(item.correct_answers) /
-          Number(item.total_questions)) *
-        100;
+        (Number(item.correct_answers) / Number(item.total_questions)) * 100;
     }
 
-    return Number.isFinite(value)
-      ? Math.min(100, Math.max(0, value))
-      : 0;
+    return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
   };
 
   const getMasteryColor = (percentage) => {
@@ -134,9 +191,7 @@ export default function StudentProfile() {
 
         <div className="text-center">
           <Spinner animation="border" className="sp-spinner" />
-          <p className="mt-3 mb-0 sp-muted">
-            Loading mastery profile...
-          </p>
+          <p className="mt-3 mb-0 sp-muted">Loading mastery profile...</p>
         </div>
       </div>
     );
@@ -147,7 +202,6 @@ export default function StudentProfile() {
       <style>{STYLES}</style>
 
       <div className="sp-container">
-
         {/* HEADER */}
 
         <div className="sp-header mb-4">
@@ -188,7 +242,7 @@ export default function StudentProfile() {
               <button
                 type="button"
                 className="sp-retry-btn"
-                onClick={fetchMastery}
+                onClick={() => fetchMastery()}
               >
                 <i className="bi bi-arrow-clockwise me-1" />
                 Retry
@@ -208,12 +262,14 @@ export default function StudentProfile() {
             <h4>No Mastery Data Yet</h4>
 
             <p>
-              Complete a practice test to generate your topic-wise mastery scores.
+              Complete a practice test to generate your topic-wise mastery
+              scores.
             </p>
 
             <button
+              type="button"
               className="sp-retry-btn mx-auto"
-              onClick={fetchMastery}
+              onClick={() => fetchMastery()}
             >
               <i className="bi bi-arrow-clockwise me-2" />
               Refresh Profile
@@ -226,12 +282,9 @@ export default function StudentProfile() {
         {!error &&
           Object.entries(subjectSummary).map(([subject, topics]) => (
             <section key={subject} className="sp-subject-section">
-
               <div className="sp-subject-heading">
                 <div>
-                  <div className="sp-section-label">
-                    SUBJECT OVERVIEW
-                  </div>
+                  <div className="sp-section-label">SUBJECT OVERVIEW</div>
 
                   <h3>{subject}</h3>
                 </div>
@@ -255,7 +308,6 @@ export default function StudentProfile() {
                       xl={4}
                     >
                       <Card className="sp-topic-card h-100">
-
                         {/* TOPIC HEADER */}
 
                         <div className="d-flex justify-content-between align-items-start gap-2 mb-4">
@@ -334,9 +386,7 @@ export default function StudentProfile() {
                               Total Questions
                             </span>
 
-                            <strong>
-                              {item.total_questions ?? "—"}
-                            </strong>
+                            <strong>{item.total_questions ?? "—"}</strong>
                           </div>
                         </div>
 
@@ -354,7 +404,6 @@ export default function StudentProfile() {
                             </strong>
                           </div>
                         )}
-
                       </Card>
                     </Col>
                   );

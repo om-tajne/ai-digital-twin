@@ -1,14 +1,15 @@
-
-import React, {
+import {
   useContext,
   useEffect,
   useMemo,
   useState,
 } from "react";
 
-import { AuthContext } from "../context/AuthContext";
+import { AuthContext } from "./context/AuthContext";
+import { FASTAPI_URL } from "./config";
+import { authFetch } from "./utils/authFetch";
 
-const API_URL = "http://localhost:8000";
+const API_URL = FASTAPI_URL;
 
 const STAGES = [
   "Sprouting",
@@ -282,7 +283,7 @@ export default function MasteryProgressDashboard() {
       setError("");
 
       try {
-        const response = await fetch(
+        const response = await authFetch(
           `${API_URL}/api/v1/mastery/${studentId}`
         );
 
@@ -344,17 +345,34 @@ export default function MasteryProgressDashboard() {
 
   const skills = useMemo(() => {
     return masteryRecords.map((record) => {
-      const mastery =
-        Number(record.mastery_score) || 0;
+      const rawScore = Number(
+        record.mastery_score ?? record.score ?? record.mastery ?? 0
+      );
+      const pct =
+        record.percentage !== undefined && record.percentage !== null
+          ? Number(record.percentage)
+          : record.mastery_percentage !== undefined &&
+            record.mastery_percentage !== null
+          ? Number(record.mastery_percentage)
+          : rawScore <= 1
+          ? rawScore * 100
+          : rawScore;
+      const safePct = Number.isFinite(pct)
+        ? Math.max(0, Math.min(100, pct))
+        : 0;
 
       return {
         id:
           record.mastery_id ||
           `${record.subject}-${record.topic}`,
 
-        subject: record.subject || "Unknown",
-        name: record.topic || "Unknown Topic",
-        mastery: mastery * 100,
+        subject:
+          record.subject || "Unknown",
+
+        name:
+          record.topic || "Unknown Topic",
+
+        mastery: safePct,
 
         correctAnswers:
           Number(record.correct_answers) || 0,
@@ -466,7 +484,7 @@ export default function MasteryProgressDashboard() {
             <span>
               {user?.full_name || "Student"}
             </span>
-            's learning growth
+            &apos;s learning growth
           </h1>
 
           <p className="mpd-sub">

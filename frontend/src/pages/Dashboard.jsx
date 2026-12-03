@@ -1,8 +1,8 @@
-
-import React, { useContext } from "react";
+import { useContext } from "react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import TopStruggles from "../components/TopStruggles";
+import MasteryProgressDashboard from "../MasteryProgressDashboard";
 
 export default function Dashboard() {
   const { user } = useContext(AuthContext);
@@ -11,7 +11,10 @@ export default function Dashboard() {
     return (
       <div className="dashboard-page">
         <div className="dashboard-message">
-          Please log in to view your dashboard.
+          <h4>Please log in to view your dashboard.</h4>
+          <Link to="/login" className="btn btn-primary mt-3">
+            Go to Login
+          </Link>
         </div>
 
         <style>{`
@@ -31,6 +34,8 @@ export default function Dashboard() {
     );
   }
 
+  const isPro = Boolean(user.is_pro);
+
   return (
     <div className="dashboard-page">
       <div className="container py-4">
@@ -43,17 +48,26 @@ export default function Dashboard() {
                 PREMIUM LEARNING
               </div>
 
-              <h3 className="fw-bold mb-2 pro-title">
-                🚀 AI Digital Twin Pro
-              </h3>
+              <div className="d-flex align-items-center gap-2 mb-2 flex-wrap">
+                <h3 className="fw-bold mb-0 pro-title">
+                  🚀 AI Digital Twin Pro
+                </h3>
+
+                {isPro && (
+                  <span className="badge bg-success px-3 py-1">
+                    Active
+                  </span>
+                )}
+              </div>
 
               <p className="pro-description mb-3">
-                Unlock premium features and get a better
-                personalized learning experience.
+                {isPro
+                  ? "Your Pro membership is active — unlimited quizzes, AI Viva examiner, and personalized revision enabled."
+                  : "Unlock premium features and get a better personalized learning experience."}
               </p>
 
               <span className="pro-price">
-                Pro Plan <span>•</span> ₹499
+                {isPro ? "Pro Plan • Unlocked" : "Pro Plan • ₹499"}
               </span>
             </div>
 
@@ -62,15 +76,20 @@ export default function Dashboard() {
                 to="/payment"
                 className="upgrade-btn"
               >
-                Upgrade to Pro
+                {isPro ? "Pro Plan Active" : "Upgrade to Pro"}
                 <span className="ms-2">→</span>
               </Link>
             </div>
           </div>
         </div>
 
-        {/* Existing Top Struggles */}
+        {/* Top Struggles */}
         <TopStruggles studentId={user.student_id} />
+
+        {/* Dynamic Mastery Cards / Garden */}
+        <div className="mt-4">
+          <MasteryProgressDashboard />
+        </div>
 
       </div>
 
@@ -87,11 +106,7 @@ export default function Dashboard() {
           overflow: hidden;
           padding: 30px;
           border-radius: 18px;
-          background: linear-gradient(
-            120deg,
-            #1E293B,
-            #102A35
-          );
+          background: linear-gradient(120deg, #1E293B, #102A35);
           border: 1px solid rgba(94, 234, 212, 0.25);
           box-shadow: 0 8px 25px rgba(0, 0, 0, 0.25);
           transition: all 0.3s ease;
@@ -125,11 +140,6 @@ export default function Dashboard() {
         .pro-price {
           color: #94A3B8;
           font-size: 14px;
-        }
-
-        .pro-price span {
-          color: #F97316;
-          margin: 0 5px;
         }
 
         .upgrade-btn {

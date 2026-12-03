@@ -1,4 +1,3 @@
-
 import os
 import math
 import hashlib
@@ -10,6 +9,13 @@ from langchain_core.embeddings import Embeddings
 logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIM = 1536
+
+
+def _normalize_gemini_model_name(model_name: str) -> str:
+    cleaned = model_name.strip()
+    if not cleaned:
+        return "models/gemini-embedding-2-preview"
+    return cleaned if cleaned.startswith("models/") else f"models/{cleaned}"
 
 
 class FallbackEmbeddings(Embeddings):
@@ -73,9 +79,9 @@ class EmbeddingService:
 
         self.model_name = "fallback"
 
-        self.embeddings_model = self._initialize_model()
-
         self.fallback_model = FallbackEmbeddings()
+
+        self.embeddings_model = self._initialize_model()
 
     def _initialize_model(self) -> Embeddings:
 
@@ -95,7 +101,7 @@ class EmbeddingService:
 
             self.model_name = "fallback"
 
-            return FallbackEmbeddings()
+            return self.fallback_model
 
         # OpenAI provider
         if self.provider == "openai" and openai_key:
@@ -136,9 +142,12 @@ class EmbeddingService:
                     GoogleGenerativeAIEmbeddings
                 )
 
-                self.model_name = os.getenv(
+                configured_model = os.getenv(
                     "GEMINI_EMBEDDING_MODEL",
-                    "gemini-embedding-2"
+                    "gemini-embedding-2-preview"
+                )
+                self.model_name = _normalize_gemini_model_name(
+                    configured_model
                 )
 
                 logger.warning(
@@ -168,7 +177,7 @@ class EmbeddingService:
         self.provider = "fallback"
         self.model_name = "fallback"
 
-        return FallbackEmbeddings()
+        return self.fallback_model
 
     def _normalize_dimension(
         self,

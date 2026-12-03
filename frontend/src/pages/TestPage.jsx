@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, useContext } from 'react'
+import { useEffect, useMemo, useRef, useState, useContext } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { AuthContext } from '../context/AuthContext'
 import {
   Badge,
@@ -9,11 +10,16 @@ import {
   Form,
   ProgressBar,
   Row,
+  Spinner,
   Stack,
 } from 'react-bootstrap'
 import VivaRoom from './VivaRoom.jsx'
+import VivaResultsView from '../components/VivaResultsView.jsx'
+import { computeVivaResultsSummary } from '../utils/vivaUtils.js'
+import { FASTAPI_URL } from '../config.js'
+import { authFetch } from '../utils/authFetch'
 
-const API_URL = 'http://localhost:8000'
+const API_URL = FASTAPI_URL
 
 const pageStyles = `
 .test-page-shell {
@@ -314,6 +320,12 @@ const pageStyles = `
   color: #5EEAD4 !important;
 }
 
+.test-page-shell .badge.bg-warning {
+  border: 1px solid #92400e !important;
+  background-color: #451a03 !important;
+  color: #fbbf24 !important;
+}
+
 .test-page-shell .custom-scroll {
   scrollbar-width: thin;
   scrollbar-color: #14B8A6 transparent;
@@ -365,116 +377,211 @@ const pageStyles = `
     transition-duration: 0.01ms !important;
   }
 }
+
+.test-page-shell .custom-guidelines-input {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border: 1px solid #334155 !important;
+  border-radius: 16px !important;
+  padding: 16px 18px !important;
+  font-size: 15px !important;
+  line-height: 1.6 !important;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.25) !important;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease !important;
+  resize: vertical;
+}
+
+.test-page-shell .custom-guidelines-input:focus {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2), inset 0 2px 4px rgba(0, 0, 0, 0.25) !important;
+  outline: none !important;
+}
+
+.test-page-shell .custom-guidelines-input::placeholder {
+  color: #94a3b8 !important;
+  opacity: 1 !important;
+}
+
+.test-page-shell .custom-guidelines-input::-webkit-input-placeholder {
+  color: #94a3b8 !important;
+  opacity: 1 !important;
+}
+
+.test-page-shell .custom-guidelines-input::-moz-placeholder {
+  color: #94a3b8 !important;
+  opacity: 1 !important;
+}
+
+.test-page-shell .custom-guidelines-input:-ms-input-placeholder {
+  color: #94a3b8 !important;
+  opacity: 1 !important;
+}
 `
 
 function formatDuration(totalSeconds) {
-  const safeSeconds = Math.max(0, Math.floor(totalSeconds))
-  const minutes = Math.floor(safeSeconds / 60)
+  const safeSeconds = Math.max(
+    0,
+    Math.floor(totalSeconds)
+  )
+
+  const minutes = Math.floor(
+    safeSeconds / 60
+  )
+
   const seconds = safeSeconds % 60
 
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  return `${String(minutes).padStart(
+    2,
+    '0'
+  )}:${String(seconds).padStart(2, '0')}`
 }
 
-function getElapsedSeconds(startedAt, completedAt) {
+function getElapsedSeconds(
+  startedAt,
+  completedAt
+) {
   if (!startedAt) return 0
 
   return Math.max(
     0,
-    Math.round((completedAt - startedAt) / 1000)
+    Math.round(
+      (completedAt - startedAt) / 1000
+    )
   )
 }
 
-function normalizeGeneratedQuestions(rawQuestions) {
+function normalizeGeneratedQuestions(
+  rawQuestions,
+  defaultSubject = 'General'
+) {
   if (!Array.isArray(rawQuestions)) {
     return []
   }
 
-  return rawQuestions.map((question, index) => {
-    const rawOptions = Array.isArray(question?.options)
-      ? question.options
-      : Array.isArray(question?.choices)
-      ? question.choices
-      : Array.isArray(question?.answers)
-      ? question.answers
-      : []
+  return rawQuestions.map(
+    (question, index) => {
+      const rawOptions = Array.isArray(
+        question?.options
+      )
+        ? question.options
+        : Array.isArray(
+            question?.choices
+          )
+        ? question.choices
+        : Array.isArray(
+            question?.answers
+          )
+        ? question.answers
+        : []
 
-    const options = rawOptions.map((option, optionIndex) => {
-      if (typeof option === 'string') {
-        return {
-          id: String.fromCharCode(97 + optionIndex),
-          text: option,
+      const options = rawOptions.map(
+        (option, optionIndex) => {
+          if (typeof option === 'string') {
+            return {
+              id: String.fromCharCode(
+                97 + optionIndex
+              ),
+              text: option,
+            }
+          }
+
+          return {
+            id:
+              option?.id ||
+              option?.key ||
+              option?.value ||
+              String.fromCharCode(
+                97 + optionIndex
+              ),
+
+            text:
+              option?.text ||
+              option?.value ||
+              option?.label ||
+              '',
+          }
         }
-      }
+      )
 
-      return {
-        id:
-          option?.id ||
-          option?.key ||
-          option?.value ||
-          String.fromCharCode(97 + optionIndex),
+      const correctAnswer =
+        question?.correctOptionId ||
+        question?.correct_option_id ||
+        question?.correct_answer ||
+        question?.answer ||
+        null
 
-        text:
-          option?.text ||
-          option?.value ||
-          option?.label ||
-          '',
-      }
-    })
+      const correctOption = options.find(
+        (option) =>
+          String(option.id) === String(correctAnswer) ||
+          String(option.text).trim().toLowerCase() ===
+            String(correctAnswer).trim().toLowerCase()
+      )
 
-    const correctAnswer =
-      question?.correctOptionId ||
-      question?.correct_option_id ||
-      question?.correct_answer ||
-      question?.answer ||
-      null
-
-    const correctOption = options.find(
-      (option) =>
-        String(option.id) === String(correctAnswer) ||
-        String(option.text).trim().toLowerCase() ===
-          String(correctAnswer).trim().toLowerCase()
-    )
-
-    return {
-      ...question,
-
-      id:
-        question?.id ||
-        question?.question_id ||
-        `generated-${index}`,
-
-      question:
-        question?.question ||
-        question?.question_text ||
-        question?.text ||
-        'Question unavailable',
-
-      options,
-
-      correctOptionId: correctOption?.id || null,
-
-      subjectName:
-        question?.subjectName ||
-        question?.subject ||
-        'General',
-
-      category:
-        question?.category ||
-        question?.topic ||
-        'General',
-
-      sourceLabel:
-        question?.sourceLabel ||
-        question?.source ||
-        question?.source_citation ||
-        'Generated',
-
-      sampleStudentResponse:
+      const resolvedCorrectText =
+        correctOption?.text ||
+        (typeof correctAnswer === 'string' && correctAnswer.length > 1
+          ? correctAnswer
+          : '') ||
+        question?.expected_answer ||
+        question?.expectedAnswer ||
         question?.sampleStudentResponse ||
         question?.sample_student_response ||
-        '',
+        ''
+
+      const resolvedExplanation = String(question?.explanation || '').trim()
+      const resolvedExpectedAnswer =
+        String(question?.expected_answer || question?.expectedAnswer || '').trim() ||
+        (resolvedCorrectText && resolvedExplanation && !resolvedExplanation.toLowerCase().includes(resolvedCorrectText.toLowerCase())
+          ? `${resolvedCorrectText}. ${resolvedExplanation}`
+          : resolvedExplanation || resolvedCorrectText)
+
+      return {
+        ...question,
+
+        id:
+          question?.id ||
+          question?.question_id ||
+          `generated-${index}`,
+
+        question:
+          question?.question ||
+          question?.question_text ||
+          question?.text ||
+          'Question unavailable',
+
+        options,
+
+        correctOptionId: correctOption?.id || null,
+        expectedAnswer: resolvedExpectedAnswer,
+        explanation: resolvedExplanation,
+        hint: String(question?.hint || '').trim(),
+
+        subjectName:
+          question?.subjectName ||
+          question?.subject ||
+          defaultSubject ||
+          'General',
+
+        category:
+          question?.category ||
+          question?.topic ||
+          'General',
+
+        sourceLabel:
+          question?.sourceLabel ||
+          question?.source ||
+          question?.source_citation ||
+          'Generated',
+
+        sampleStudentResponse:
+          question?.sampleStudentResponse ||
+          question?.sample_student_response ||
+          resolvedExpectedAnswer,
+      }
     }
-  })
+  )
 }
 
 function createQuizResults(
@@ -483,60 +590,75 @@ function createQuizResults(
   startedAt,
   completedAt
 ) {
-  const safeQuestions = Array.isArray(questions)
-    ? questions
-    : []
-
-  const breakdown = safeQuestions.map((question) => {
-    const selectedOptionId = answers?.[question.id] || null
-
-    const options = Array.isArray(question?.options)
-      ? question.options
+  const safeQuestions =
+    Array.isArray(questions)
+      ? questions
       : []
 
-    const selectedOption =
-      options.find(
-        (option) => option.id === selectedOptionId
-      ) || null
+  const breakdown =
+    safeQuestions.map((question) => {
+      const selectedOptionId =
+        answers?.[question.id] ||
+        null
 
-    const correctOption =
-      options.find(
-        (option) =>
-          option.id === question.correctOptionId
-      ) || null
+      const options =
+        Array.isArray(question?.options)
+          ? question.options
+          : []
 
-    return {
-      id: question.id,
+      const selectedOption =
+        options.find(
+          (option) =>
+            option.id ===
+            selectedOptionId
+        ) || null
 
-      subjectName:
-        question.subjectName || 'General',
+      const correctOption =
+        options.find(
+          (option) =>
+            option.id ===
+            question.correctOptionId
+        ) || null
 
-      category:
-        question.category || 'General',
+      return {
+        id: question.id,
 
-      sourceLabel:
-        question.sourceLabel || 'Generated',
+        subjectName:
+          question.subjectName ||
+          'General',
 
-      question:
-        question.question || 'Question unavailable',
+        category:
+          question.category ||
+          'General',
 
-      selectedOptionText: selectedOption
-        ? selectedOption.text
-        : 'No answer selected',
+        sourceLabel:
+          question.sourceLabel ||
+          'Generated',
 
-      correctOptionText: correctOption
-        ? correctOption.text
-        : 'Unavailable',
+        question:
+          question.question ||
+          'Question unavailable',
 
-      isCorrect:
-        selectedOptionId ===
-        question.correctOptionId,
-    }
-  })
+        selectedOptionText:
+          selectedOption
+            ? selectedOption.text
+            : 'No answer selected',
 
-  const correctCount = breakdown.filter(
-    (item) => item.isCorrect
-  ).length
+        correctOptionText:
+          correctOption
+            ? correctOption.text
+            : 'Unavailable',
+
+        isCorrect:
+          selectedOptionId ===
+          question.correctOptionId,
+      }
+    })
+
+  const correctCount =
+    breakdown.filter(
+      (item) => item.isCorrect
+    ).length
 
   const incorrectCount =
     breakdown.length - correctCount
@@ -544,13 +666,17 @@ function createQuizResults(
   return {
     accuracy: breakdown.length
       ? Math.round(
-          (correctCount / breakdown.length) * 100
+          (correctCount /
+            breakdown.length) *
+            100
         )
       : 0,
 
     correctCount,
     incorrectCount,
-    reviewedCount: breakdown.length,
+
+    reviewedCount:
+      breakdown.length,
 
     timeElapsedSeconds:
       getElapsedSeconds(
@@ -566,66 +692,15 @@ function createVivaResults(
   transcript,
   startedAt,
   completedAt,
-  questionCount
+  questionCount,
+  serverSummary = null
 ) {
-  const safeTranscript = Array.isArray(transcript)
-    ? transcript
-    : []
-
-  const pairedCount = safeTranscript.length
-
-  const performanceLabel =
-    pairedCount >= 5
-      ? 'Strong Conceptual Grasp'
-      : pairedCount >= 3
-      ? 'Solid Conceptual Base'
-      : 'Needs More Articulation'
-
-  const strengths =
-    pairedCount >= 5
-      ? [
-          'Uses subject terminology with confidence',
-          'Keeps answers structured and complete',
-          'Connects concepts across prompts',
-        ]
-      : pairedCount >= 3
-      ? [
-          'Shows core recall under prompt changes',
-          'Responds clearly with minimal hesitation',
-          'Maintains topic alignment during follow-ups',
-        ]
-      : [
-          'Shows baseline familiarity with the topic',
-          'Responds to prompts with simple recall',
-        ]
-
-  const areasToImprove =
-    pairedCount >= 5
-      ? [
-          'Add one more concrete example per answer',
-          'Slow slightly on transitions between points',
-        ]
-      : [
-          'Expand answers with supporting detail',
-          'Use stronger signposting before concluding',
-          'Practice a fuller explanation rhythm',
-        ]
-
-  return {
-    performanceLabel,
-    strengths,
-    areasToImprove,
-    reviewedCount: pairedCount,
-    sourceQuestionCount: questionCount,
-
-    timeElapsedSeconds:
-      getElapsedSeconds(
-        startedAt,
-        completedAt
-      ),
-
-    transcript: safeTranscript,
-  }
+  return computeVivaResultsSummary(
+    transcript,
+    getElapsedSeconds(startedAt, completedAt),
+    questionCount,
+    serverSummary
+  )
 }
 
 function ResultsMetricCard({
@@ -633,21 +708,41 @@ function ResultsMetricCard({
   value,
   subtitle,
   accent = false,
+  statusColor,
 }) {
   return (
     <Card
       className="panel-surface h-100"
       body
-      style={{ padding: 18 }}
+      style={{
+        padding: 20,
+        borderRadius: 20,
+        background: '#1E293B',
+        border: '1px solid #334155',
+        boxShadow: accent ? '0 10px 30px rgba(0, 0, 0, 0.3)' : 'none',
+      }}
     >
       <div
-        className="text-uppercase small mb-2"
+        className="text-uppercase small mb-2 d-flex justify-content-between align-items-center"
         style={{
           letterSpacing: '0.14em',
           color: '#8a94a6',
+          fontSize: 12,
         }}
       >
-        {title}
+        <span>{title}</span>
+        {statusColor && (
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              backgroundColor: statusColor,
+              display: 'inline-block',
+              boxShadow: `0 0 8px ${statusColor}`,
+            }}
+          />
+        )}
       </div>
 
       <div
@@ -655,9 +750,7 @@ function ResultsMetricCard({
         style={{
           fontSize: accent ? 34 : 26,
           lineHeight: 1.05,
-          color: accent
-            ? '#7dd3fc'
-            : '#f8fafc',
+          color: statusColor || (accent ? '#7dd3fc' : '#f8fafc'),
         }}
       >
         {value}
@@ -665,11 +758,12 @@ function ResultsMetricCard({
 
       {subtitle ? (
         <div
-          className="mt-2"
+          className="mt-2 text-truncate"
           style={{
             fontSize: 13,
-            color: '#8a94a6',
+            color: '#94a3b8',
           }}
+          title={subtitle}
         >
           {subtitle}
         </div>
@@ -750,9 +844,10 @@ function ResultsShell({
   children,
   onReset,
 }) {
-  const safeSummaryCards = Array.isArray(summaryCards)
-    ? summaryCards
-    : []
+  const safeSummaryCards =
+    Array.isArray(summaryCards)
+      ? summaryCards
+      : []
 
   const summaryClassName =
     safeSummaryCards.length >= 5
@@ -796,11 +891,15 @@ function ResultsShell({
       <Row
         className={`g-3 row-cols-1 row-cols-md-2 ${summaryClassName}`}
       >
-        {safeSummaryCards.map((card) => (
-          <Col key={card.title}>
-            <ResultsMetricCard {...card} />
-          </Col>
-        ))}
+        {safeSummaryCards.map(
+          (card) => (
+            <Col key={card.title}>
+              <ResultsMetricCard
+                {...card}
+              />
+            </Col>
+          )
+        )}
       </Row>
 
       {footerNote ? (
@@ -810,11 +909,19 @@ function ResultsShell({
           style={{ padding: 18 }}
         >
           <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <div style={{ color: '#8a94a6' }}>
+            <div
+              style={{
+                color: '#8a94a6',
+              }}
+            >
               {footerNote.left}
             </div>
 
-            <div style={{ color: '#cbd5e1' }}>
+            <div
+              style={{
+                color: '#cbd5e1',
+              }}
+            >
               {footerNote.right}
             </div>
           </div>
@@ -827,38 +934,52 @@ function ResultsShell({
 }
 
 export default function TestPage() {
-  const { user } = useContext(AuthContext)
+  const { user } =
+    useContext(AuthContext)
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  // Targeted practice: arriving with ?topic=... (from Top Struggles / Study
+  // Planner) skips the setup screen and quizzes on that topic only.
+  const targetTopic = (searchParams.get('topic') || '').trim()
+  const rawTargetSubject = (searchParams.get('subject') || '').trim()
+  const targetSubject =
+    rawTargetSubject && rawTargetSubject.toLowerCase() !== 'general'
+      ? rawTargetSubject
+      : ''
+  const [targetStatus, setTargetStatus] = useState(
+    targetTopic ? 'loading' : 'idle'
+  )
+  const [targetError, setTargetError] = useState('')
+  const [masterySaveError, setMasterySaveError] = useState('')
+  const targetRunKey = useRef('')
 
   const [sessionState, setSessionState] =
     useState('setup')
 
-  const [mode, setMode] = useState(null)
+  const [mode, setMode] =
+    useState(null)
 
   const [
     selectedSubjects,
     setSelectedSubjects,
   ] = useState([])
 
-  const [uploadedDocuments, setUploadedDocuments] =
-    useState([])
+  const [uploadedDocuments, setUploadedDocuments] = useState([])
+  const [documentsLoading, setDocumentsLoading] = useState(true)
+  const [documentsError, setDocumentsError] = useState('')
+  const [documentsReloadKey, setDocumentsReloadKey] = useState(0)
+  const [generationError, setGenerationError] = useState('')
+  const [isGenerating, setIsGenerating] = useState(false)
 
-  const [documentsLoading, setDocumentsLoading] =
-    useState(true)
+  const [
+    questionCount,
+    setQuestionCount,
+  ] = useState(10)
 
-  const [documentsError, setDocumentsError] =
-    useState('')
-
-  const [generationError, setGenerationError] =
-    useState('')
-
-  const [isGenerating, setIsGenerating] =
-    useState(false)
-
-  const [questionCount, setQuestionCount] =
-    useState(10)
-
-  const [customGuidelines, setCustomGuidelines] =
-    useState('')
+  const [
+    customGuidelines,
+    setCustomGuidelines,
+  ] = useState('')
 
   const [questions, setQuestions] =
     useState([])
@@ -871,12 +992,6 @@ export default function TestPage() {
   const [answers, setAnswers] =
     useState({})
 
-  const [micState, setMicState] =
-    useState('idle')
-
-  const [transcript, setTranscript] =
-    useState([])
-
   const [
     sessionStartedAt,
     setSessionStartedAt,
@@ -887,23 +1002,37 @@ export default function TestPage() {
     setSessionCompletedAt,
   ] = useState(null)
 
-  const [quizResults, setQuizResults] =
-    useState(null)
+  const [
+    quizResults,
+    setQuizResults,
+  ] = useState(null)
 
-  const [masteryResult, setMasteryResult] =
-    useState(null)
+  const [
+    masteryResult,
+    setMasteryResult,
+  ] = useState(null)
 
-  const [submitting, setSubmitting] =
-    useState(false)
+  const [
+    submitting,
+    setSubmitting,
+  ] = useState(false)
 
-  const [vivaResults, setVivaResults] =
-    useState(null)
+  const [
+    vivaResults,
+    setVivaResults,
+  ] = useState(null)
 
-  const [expandedRows, setExpandedRows] =
-    useState({})
+  const [
+    expandedRows,
+    setExpandedRows,
+  ] = useState({})
 
-  const [displayNow, setDisplayNow] =
-    useState(() => Date.now())
+  const [
+    displayNow,
+    setDisplayNow,
+  ] = useState(() => Date.now())
+
+  const [revealedHintId, setRevealedHintId] = useState(null)
 
   useEffect(() => {
     if (
@@ -919,7 +1048,9 @@ export default function TestPage() {
       }, 1000)
 
     return () =>
-      window.clearInterval(intervalId)
+      window.clearInterval(
+        intervalId
+      )
   }, [
     sessionState,
     sessionStartedAt,
@@ -934,10 +1065,7 @@ export default function TestPage() {
     )
   }, [uploadedDocuments])
 
-  const setupPreviewQuestions = useMemo(
-    () => [],
-    []
-  )
+  const setupPreviewQuestions = useMemo(() => [], [])
 
   const activeQuestions =
     sessionState === 'setup'
@@ -947,8 +1075,7 @@ export default function TestPage() {
       : []
 
   const currentQuestion =
-    activeQuestions[currentQuestionIndex] ||
-    null
+    activeQuestions[currentQuestionIndex] || null
 
   const elapsedSeconds =
     sessionStartedAt
@@ -958,206 +1085,172 @@ export default function TestPage() {
         )
       : 0
 
-  const elapsedLabel =
-    formatDuration(elapsedSeconds)
+  const elapsedLabel = formatDuration(elapsedSeconds)
 
-  const selectedSubjectNames =
-    selectedSubjects.length
-      ? selectedSubjects
-          .map((documentId) => {
-            const document =
-              subjectMap.get(documentId)
-
-            return (
-              document?.subject ||
-              document?.filename?.replace(
-                /\.pdf$/i,
-                ''
-              ) ||
-              'Uploaded Notes'
-            )
-          })
-          .filter(Boolean)
-      : []
+  const selectedSubjectNames = selectedSubjects.length
+    ? selectedSubjects
+        .map((documentId) => {
+          const document = subjectMap.get(documentId)
+          return (
+            document?.subject ||
+            document?.filename?.replace(/\.pdf$/i, '') ||
+            'Uploaded Notes'
+          )
+        })
+        .filter(Boolean)
+    : []
 
   useEffect(() => {
-    const fetchUploadedDocuments =
-      async () => {
-        const studentId =
-          user?.student_id || user?.id
+    const fetchUploadedDocuments = async () => {
+      const studentId = user?.student_id || user?.id
 
-        if (!studentId) {
-          setUploadedDocuments([])
-          setDocumentsLoading(false)
-          return
-        }
-
-        setDocumentsLoading(true)
-        setDocumentsError('')
-
-        try {
-          const response = await fetch(
-            `${API_URL}/api/v1/documents/${studentId}`
-          )
-
-          const data =
-            await response
-              .json()
-              .catch(() => ({}))
-
-          if (!response.ok) {
-            throw new Error(
-              data?.detail ||
-                `Failed to load uploaded PDFs (${response.status})`
-            )
-          }
-
-          const documents =
-            Array.isArray(data)
-              ? data
-              : Array.isArray(
-                  data?.documents
-                )
-              ? data.documents
-              : []
-
-          const normalizedDocuments =
-            documents
-              .filter(
-                (document) =>
-                  document?.document_id
-              )
-              .map((document) => ({
-                ...document,
-                subject:
-                  document.subject ||
-                  document.filename?.replace(
-                    /\.pdf$/i,
-                    ''
-                  ) ||
-                  'Uploaded Notes',
-              }))
-
-          setUploadedDocuments(
-            normalizedDocuments
-          )
-
-          setSelectedSubjects(
-            (previous) =>
-              previous.filter(
-                (documentId) =>
-                  normalizedDocuments.some(
-                    (document) =>
-                      document.document_id ===
-                      documentId
-                  )
-              )
-          )
-        } catch (error) {
-          setUploadedDocuments([])
-
-          setDocumentsError(
-            error?.message ||
-              'Unable to load uploaded notes.'
-          )
-        } finally {
-          setDocumentsLoading(false)
-        }
+      if (!studentId) {
+        setUploadedDocuments([])
+        setDocumentsLoading(false)
+        return
       }
 
+      setDocumentsLoading(true)
+      setDocumentsError('')
+
+      // Never hang on "Loading..." forever: give up after 15s and offer a retry
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 15000)
+
+      try {
+        const response = await authFetch(
+          `${API_URL}/api/v1/documents/${studentId}`,
+          { signal: controller.signal }
+        )
+
+        const data = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(
+            data?.detail ||
+              `Failed to load uploaded PDFs (${response.status})`
+          )
+        }
+
+        const documents = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.documents)
+          ? data.documents
+          : []
+
+        const normalizedDocuments = documents
+          .filter((document) => document?.document_id)
+          .map((document) => ({
+            ...document,
+            subject:
+              document.subject ||
+              document.filename?.replace(/\.pdf$/i, '') ||
+              'Uploaded Notes',
+          }))
+
+        setUploadedDocuments(normalizedDocuments)
+
+        const querySub = searchParams.get('subject')?.toLowerCase()
+        const queryTop = searchParams.get('topic')?.toLowerCase()
+        let matchingDoc = null
+        if (querySub || queryTop) {
+          matchingDoc = normalizedDocuments.find((d) =>
+            (querySub && (d.subject?.toLowerCase().includes(querySub) || d.filename?.toLowerCase().includes(querySub))) ||
+            (queryTop && (d.subject?.toLowerCase().includes(queryTop) || d.filename?.toLowerCase().includes(queryTop)))
+          )
+        }
+
+        if (matchingDoc) {
+          setSelectedSubjects([matchingDoc.document_id])
+        } else {
+          setSelectedSubjects((previous) =>
+            previous.filter((documentId) =>
+              normalizedDocuments.some(
+                (document) => document.document_id === documentId
+              )
+            )
+          )
+        }
+      } catch (error) {
+        console.error('Failed to load uploaded documents:', error)
+        setUploadedDocuments([])
+        setDocumentsError(
+          error?.name === 'AbortError'
+            ? 'The server took too long to respond. It may be busy processing a PDF - please retry in a moment.'
+            : error?.message === 'Failed to fetch'
+            ? `Cannot reach the backend at ${API_URL}. Make sure the FastAPI server is running.`
+            : error?.message || 'Unable to load uploaded notes.'
+        )
+      } finally {
+        clearTimeout(timeoutId)
+        setDocumentsLoading(false)
+      }
+    }
+
     fetchUploadedDocuments()
-  }, [user?.student_id, user?.id])
+  }, [user?.student_id, user?.id, documentsReloadKey, searchParams])
 
   const initializeSession = async () => {
-    if (isGenerating) return
-
+    console.log('🔥 INITIALIZE SESSION CLICKED')
     setGenerationError('')
 
-    const studentId =
-      user?.student_id || user?.id
-
-    const selectedDocumentIds =
-      Array.isArray(selectedSubjects)
-        ? selectedSubjects
-        : []
+    const studentId = user?.student_id || user?.id
+    const selectedDocumentIds = Array.isArray(selectedSubjects) ? selectedSubjects : []
 
     if (!studentId) {
-      setGenerationError(
-        'Please log in before starting a test.'
-      )
+      setGenerationError('Please log in before starting a test.')
       return
     }
 
     if (!mode) {
-      setGenerationError(
-        'Please select Quiz Mode or Viva Mode.'
-      )
+      setGenerationError('Please select Quiz Mode or Viva Mode.')
       return
     }
 
     if (!selectedDocumentIds.length) {
-      setGenerationError(
-        'Please select at least one of your uploaded PDFs.'
-      )
+      setGenerationError('Please select at least one of your uploaded PDFs.')
       return
     }
 
-    const selectedDocuments =
-      selectedDocumentIds
-        .map((id) =>
-          subjectMap.get(id)
-        )
-        .filter(Boolean)
+    const selectedDocuments = selectedDocumentIds.map((id) => subjectMap.get(id)).filter(Boolean)
 
     if (!selectedDocuments.length) {
-      setGenerationError(
-        'The selected PDFs are no longer available. Please refresh and try again.'
-      )
+      setGenerationError('The selected PDFs are no longer available. Please refresh and try again.')
       return
     }
 
     setIsGenerating(true)
 
     try {
-      const selectedSubjectNames =
-        selectedDocuments
-          .map(
-            (document) =>
-              document.subject ||
-              document.filename?.replace(
-                /\.pdf$/i,
-                ''
-              ) ||
-              'Uploaded Notes'
-          )
-          .filter(Boolean)
+      const selectedSubjectNames = selectedDocuments.map((document) =>
+        document.subject || document.filename?.replace(/\.pdf$/i, '') || 'Uploaded Notes'
+      ).filter(Boolean)
+      const topic = selectedSubjectNames.join(', ')
+      const defaultSubject =
+        selectedSubjectNames.length === 1 ? selectedSubjectNames[0] : 'General'
 
-      const topic =
-        selectedSubjectNames.join(', ')
+      console.log('SELECTED DOCUMENTS:', selectedDocuments)
+      console.log('DOCUMENT IDS USED:', selectedDocumentIds)
 
-      const response = await fetch(
+      const response = await authFetch(
         `${API_URL}/api/v1/tests/generate`,
         {
           method: 'POST',
           headers: {
-            'Content-Type':
-              'application/json',
+            'Content-Type': 'application/json',
           },
           body: JSON.stringify({
             student_id: studentId,
-            document_ids:
-              selectedDocumentIds,
+            document_ids: selectedDocumentIds,
             topic,
-            num_questions:
-              questionCount,
+            num_questions: questionCount,
+            guidelines: customGuidelines.trim() || undefined,
+            mode,
           }),
         }
       )
 
-      const data =
-        await response
-          .json()
-          .catch(() => ({}))
+      const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
         throw new Error(
@@ -1167,21 +1260,19 @@ export default function TestPage() {
         )
       }
 
-      let generatedQuestions =
-        normalizeGeneratedQuestions(
-          data?.questions
-        )
+      console.log('GENERATE TEST RESPONSE:', data)
+
+      let generatedQuestions = normalizeGeneratedQuestions(
+        data?.questions,
+        defaultSubject
+      )
 
       if (mode === 'quiz') {
-        generatedQuestions =
-          generatedQuestions.filter(
-            (question) =>
-              Array.isArray(
-                question.options
-              ) &&
-              question.options.length ===
-                4
-          )
+        generatedQuestions = generatedQuestions.filter(
+          (question) =>
+            Array.isArray(question.options) &&
+            question.options.length >= 2
+        )
       }
 
       if (!generatedQuestions.length) {
@@ -1190,56 +1281,149 @@ export default function TestPage() {
         )
       }
 
-      setQuestions(
-        generatedQuestions.slice(
-          0,
-          questionCount
-        )
-      )
-
+      setQuestions(generatedQuestions.slice(0, questionCount))
       setAnswers({})
       setCurrentQuestionIndex(0)
-      setTranscript([])
-      setMicState('idle')
       setQuizResults(null)
       setMasteryResult(null)
       setVivaResults(null)
       setExpandedRows({})
       setSessionStartedAt(Date.now())
       setSessionCompletedAt(null)
-
-      setIsGenerating(false)
-
-      setSessionState(
-        mode === 'quiz'
-          ? 'quiz'
-          : 'viva'
-      )
+      setSessionState(mode === 'quiz' ? 'quiz' : 'viva')
     } catch (error) {
+      console.error('Failed to generate test questions:', error)
       setQuestions([])
-
       setGenerationError(
         error?.message ||
           'Unable to generate questions from the selected PDFs.'
       )
-
+    } finally {
       setIsGenerating(false)
     }
   }
 
+  const startTargetedPractice = async () => {
+    const studentId = user?.student_id || user?.id
+
+    if (!studentId) {
+      setTargetError('Please log in before starting practice.')
+      setTargetStatus('error')
+      return
+    }
+
+    setTargetStatus('loading')
+    setTargetError('')
+
+    const label = targetSubject
+      ? `${targetTopic} (${targetSubject})`
+      : targetTopic
+
+    try {
+      // No document_ids on purpose: the backend then retrieves the chunks
+      // most relevant to this topic from ALL of the student's notes.
+      const response = await authFetch(`${API_URL}/api/v1/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: studentId,
+          topic: targetTopic,
+          num_questions: questionCount,
+          guidelines:
+            `Targeted practice on "${label}". Every question MUST be about ${targetTopic} only - ` +
+            `do not ask about any other topic. Mix conceptual and application questions to expose gaps.`,
+        }),
+      })
+
+      const data = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(
+          data?.detail ||
+            data?.message ||
+            `Practice generation failed: ${response.status}`
+        )
+      }
+
+      const generated = normalizeGeneratedQuestions(data?.questions)
+        .filter(
+          (question) =>
+            Array.isArray(question.options) && question.options.length >= 2
+        )
+        // Tag with the topic being practised so mastery updates the right row
+        .map((question) => ({
+          ...question,
+          category: targetTopic,
+          subjectName: targetSubject || question.subjectName || 'General',
+        }))
+
+      if (!generated.length) {
+        throw new Error(
+          `No questions could be generated for "${targetTopic}". Make sure your notes for it have finished processing.`
+        )
+      }
+
+      setQuestions(generated.slice(0, questionCount))
+      setAnswers({})
+      setCurrentQuestionIndex(0)
+      setQuizResults(null)
+      setMasteryResult(null)
+      setVivaResults(null)
+      setExpandedRows({})
+      setMode('quiz')
+      setSessionStartedAt(Date.now())
+      setSessionCompletedAt(null)
+      setSessionState('quiz')
+      setTargetStatus('idle')
+    } catch (error) {
+      console.error('Targeted practice failed:', error)
+      setTargetError(
+        error?.message === 'Failed to fetch'
+          ? `Cannot reach the backend at ${API_URL}. Make sure the FastAPI server is running.`
+          : error?.message || 'Unable to generate practice questions.'
+      )
+      setTargetStatus('error')
+    }
+  }
+
+  useEffect(() => {
+    if (!targetTopic) {
+      return
+    }
+
+    const studentId = user?.student_id || user?.id
+    if (!studentId) return
+
+    const runKey = `${studentId}|${targetTopic}|${targetSubject}`
+    if (targetRunKey.current === runKey) return
+    targetRunKey.current = runKey
+
+    startTargetedPractice()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetTopic, targetSubject, user?.student_id, user?.id])
+
+  const leaveTargetedPractice = () => {
+    targetRunKey.current = ''
+    setTargetStatus('idle')
+    setTargetError('')
+    setSearchParams({}, { replace: true })
+    resetToSetup()
+  }
+
   const resetToSetup = () => {
+    targetRunKey.current = ''
+    setMasterySaveError('')
+    setTargetStatus('idle')
+    setSearchParams({}, { replace: true })
     setSessionState('setup')
     setMode(null)
     setSelectedSubjects([])
     setGenerationError('')
-    setIsGenerating(false)
     setQuestionCount(10)
     setCustomGuidelines('')
     setQuestions([])
     setCurrentQuestionIndex(0)
     setAnswers({})
-    setMicState('idle')
-    setTranscript([])
     setSessionStartedAt(null)
     setSessionCompletedAt(null)
     setQuizResults(null)
@@ -1249,35 +1433,22 @@ export default function TestPage() {
     setExpandedRows({})
   }
 
-  const toggleSubject = (
-    documentId
-  ) => {
+  const toggleSubject = (documentId) => {
     setGenerationError('')
-
-    setSelectedSubjects(
-      (previous) =>
-        previous.includes(documentId)
-          ? previous.filter(
-              (id) =>
-                id !== documentId
-            )
-          : [
-              ...previous,
-              documentId,
-            ]
+    setSelectedSubjects((previous) =>
+      previous.includes(documentId)
+        ? previous.filter((id) => id !== documentId)
+        : [...previous, documentId]
     )
   }
 
   const toggleExpandedRow = (
     rowId
   ) => {
-    setExpandedRows(
-      (prev) => ({
-        ...prev,
-        [rowId]:
-          !prev[rowId],
-      })
-    )
+    setExpandedRows((prev) => ({
+      ...prev,
+      [rowId]: !prev[rowId],
+    }))
   }
 
   const handleAnswerSelect = (
@@ -1286,175 +1457,183 @@ export default function TestPage() {
   ) => {
     setAnswers((prev) => ({
       ...prev,
-      [questionId]:
-        optionId,
+      [questionId]: optionId,
     }))
   }
 
-  const handleSubmitQuiz =
-    async () => {
-      if (submitting) return
+  /*
+   * FINAL QUIZ SUBMISSION
+   *
+   * 1. Calculate frontend quiz result
+   * 2. Send each answer to mastery endpoint
+   * 3. Receive BKT mastery response
+   * 4. Store mastery response in React
+   * 5. Show mastery on Results page
+   */
+  const handleSubmitQuiz = async () => {
+    if (submitting) return;
 
-      const completedAt =
-        Date.now()
+    const completedAt = new Date().getTime();
 
-      const result =
-        createQuizResults(
-          questions,
-          answers,
-          sessionStartedAt,
-          completedAt
-        )
+    const result = createQuizResults(
+      questions,
+      answers,
+      sessionStartedAt,
+      completedAt
+    );
 
-      setSubmitting(true)
-      setQuizResults(result)
-      setSessionCompletedAt(
-        completedAt
-      )
+    // Instant transition to results screen with ZERO lag
+    setQuizResults(result);
+    setSessionCompletedAt(completedAt);
+    setSessionState("results");
 
-      if (
-        !user ||
-        (!user.student_id &&
-          !user.id)
-      ) {
-        setSubmitting(false)
-        setSessionState(
-          'results'
-        )
-        return
-      }
-
-      const studentId =
-        user.student_id ||
-        user.id
-
-      try {
-        const masteryResults =
-          {}
-
-        for (
-          const item of result.breakdown
-        ) {
-          const subject =
-            item.subjectName ||
-            'General'
-
-          const topic =
-            item.category ||
-            'General'
-
-          try {
-            const response =
-              await fetch(
-                `${API_URL}/api/v1/mastery/update`,
-                {
-                  method:
-                    'POST',
-                  headers: {
-                    'Content-Type':
-                      'application/json',
-                  },
-                  body: JSON.stringify(
-                    {
-                      student_id:
-                        studentId,
-                      subject,
-                      topic,
-                      is_correct:
-                        Boolean(
-                          item.isCorrect
-                        ),
-                    }
-                  ),
-                }
-              )
-
-            if (!response.ok) {
-              const errorText =
-                await response.text()
-
-              throw new Error(
-                `Mastery update failed: ${response.status} ${errorText}`
-              )
-            }
-
-            const masteryData =
-              await response.json()
-
-            masteryResults[
-              `${subject}-${topic}`
-            ] = masteryData
-          } catch (error) {
-            // Continue with the remaining mastery updates.
-          }
-        }
-
-        const allMasteryResults =
-          Object.values(
-            masteryResults
-          )
-
-        if (
-          allMasteryResults.length >
-          0
-        ) {
-          setMasteryResult(
-            allMasteryResults
-          )
-        }
-      } catch (error) {
-        // Mastery failure should not prevent the user from seeing results.
-      } finally {
-        setSubmitting(false)
-        setSessionState(
-          'results'
-        )
-      }
+    if (!user || (!user.student_id && !user.id)) {
+      console.warn("No logged-in student found. Mastery was not updated.");
+      return;
     }
 
-  const completedExchangesCount =
-    useMemo(() => {
-      return transcript.filter(
-        (entry) =>
-          entry.studentText !== null
-      ).length
-    }, [transcript])
+    await saveMasteryUpdates(
+      result.breakdown.map((item) => ({
+        subject: item.subjectName || "General",
+        topic: item.category || "General",
+        isCorrect: Boolean(item.isCorrect),
+      }))
+    );
+  };
 
-  const handleVivaComplete = (
-    completedTranscript
-  ) => {
-    const completedAt =
-      Date.now()
+  // Sends one mastery update per answered question; Top Struggles, the Study
+  // Planner and Topic Mastery are all computed from these rows.
+  const saveMasteryUpdates = async (items) => {
+    const studentId = user?.student_id || user?.id;
+    if (!studentId || !items.length) return;
 
-    const safeTranscript =
-      Array.isArray(
-        completedTranscript
-      )
-        ? completedTranscript.filter(
-            (entry) =>
-              entry?.studentText
-          )
-        : []
+    setSubmitting(true);
+    setMasterySaveError("");
 
-    const result =
-      createVivaResults(
-        safeTranscript,
-        sessionStartedAt,
-        completedAt,
-        questions.length
-      )
+    try {
+      // Sequential per topic order doesn't matter, but parallel writes to the
+      // same (subject, topic) row can race, so send them one after another.
+      const masteryMap = {};
+      let failed = 0;
 
-    setTranscript(
-      safeTranscript
+      for (const item of items) {
+        try {
+          const response = await authFetch(`${API_URL}/api/v1/mastery/update`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              student_id: studentId,
+              subject: item.subject,
+              topic: item.topic,
+              is_correct: item.isCorrect,
+            }),
+          });
+
+          if (response.ok) {
+            const data = await response.json();
+            masteryMap[`${item.subject}-${item.topic}`] = data;
+          } else {
+            failed += 1;
+            console.error("Mastery update failed:", response.status, await response.text());
+          }
+        } catch (err) {
+          failed += 1;
+          console.error(`Failed to update mastery for ${item.subject} -> ${item.topic}:`, err);
+        }
+      }
+
+      const allMasteryResults = Object.values(masteryMap);
+      if (allMasteryResults.length > 0) {
+        setMasteryResult(allMasteryResults);
+      }
+
+      if (failed > 0) {
+        setMasterySaveError(
+          `Your result was not fully saved (${failed} of ${items.length} updates failed), so Top Struggles, Study Planner and Topic Mastery may not reflect this test. Check that the backend is running.`
+        );
+      }
+    } catch (error) {
+      console.error("Mastery processing failed:", error);
+      setMasterySaveError("Your result could not be saved to your mastery profile.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVivaComplete = async (completedTranscript, options = {}) => {
+    const completedAt = new Date().getTime()
+
+    const safeTranscript = Array.isArray(completedTranscript)
+      ? completedTranscript.filter((entry) => entry?.examinerText)
+      : []
+
+    const initialResult = createVivaResults(
+      safeTranscript,
+      sessionStartedAt,
+      completedAt,
+      questions.length,
+      options?.summary || null
     )
 
-    setVivaResults(result)
-    setSessionCompletedAt(
-      completedAt
-    )
+    setVivaResults(initialResult)
+    setSessionCompletedAt(completedAt)
+    setSessionState('results')
 
-    setSessionState(
-      'results'
+    const studentId = user?.student_id || user?.id
+    const topicLabel = selectedSubjectNames.join(', ') || 'General'
+
+    // Persist viva session & exchanges to backend (skip if WebSocket session already persisted it)
+    if (safeTranscript.length > 0 && !options?.alreadyPersisted) {
+      authFetch(`${API_URL}/api/v1/viva/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          student_id: studentId || undefined,
+          topic: topicLabel,
+          started_at_ms: sessionStartedAt,
+          completed_at_ms: completedAt,
+          exchanges: safeTranscript.map((entry, idx) => ({
+            question_number: entry.questionNumber || idx + 1,
+            question: entry.examinerText,
+            answer: entry.studentText || '',
+            topic: entry.category || 'General',
+            subject: entry.subjectName || 'General',
+            expected_answer: entry.expectedAnswer || '',
+            evaluation: entry.evaluation || {
+              score: entry.score ?? 0,
+              verdict: entry.verdict || 'incorrect',
+              is_correct: Boolean(entry.isCorrect),
+              feedback: entry.feedback || '',
+              strengths: entry.strengths || [],
+              areas_to_improve: entry.areasToImprove || [],
+            },
+          })),
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.summary) {
+            setVivaResults(
+              createVivaResults(
+                safeTranscript,
+                sessionStartedAt,
+                completedAt,
+                questions.length,
+                data.summary
+              )
+            )
+          }
+        })
+        .catch((err) => console.warn('Viva session persistence skipped:', err))
+    }
+
+    // Update BKT mastery using real evaluation correctness
+    await saveMasteryUpdates(
+      safeTranscript.map((entry) => ({
+        subject: entry.subjectName || 'General',
+        topic: entry.category || 'General',
+        isCorrect: Boolean(entry.isCorrect ?? entry.evaluation?.is_correct),
+      }))
     )
   }
 
@@ -1516,8 +1695,7 @@ export default function TestPage() {
 
               <span
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Pick one to continue
@@ -1528,15 +1706,12 @@ export default function TestPage() {
               {modeCards.map(
                 (card) => {
                   const isActive =
-                    mode ===
-                    card.id
+                    mode === card.id
 
                   return (
                     <Col
                       md={6}
-                      key={
-                        card.id
-                      }
+                      key={card.id}
                     >
                       <Button
                         type="button"
@@ -1549,9 +1724,6 @@ export default function TestPage() {
                           setMode(
                             card.id
                           )
-                        }
-                        disabled={
-                          isGenerating
                         }
                       >
                         <div className="d-flex align-items-start gap-3">
@@ -1600,113 +1772,56 @@ export default function TestPage() {
 
           <div className="mb-4">
             <div className="d-flex align-items-center justify-content-between mb-3">
-              <h3
-                className="m-0"
-                style={{
-                  fontSize: 18,
-                  color:
-                    '#f8fafc',
-                }}
-              >
+              <h3 className="m-0" style={{ fontSize: 18, color: '#f8fafc' }}>
                 Select Uploaded Notes
               </h3>
-
-              <span
-                style={{
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                {selectedSubjects.length
-                  ? `${selectedSubjects.length} PDF${
-                      selectedSubjects.length ===
-                      1
-                        ? ''
-                        : 's'
-                    } selected`
-                  : 'Select one or more PDFs'}
+              <span style={{ color: '#8a94a6' }}>
+                {selectedSubjects.length ? `${selectedSubjects.length} PDF${selectedSubjects.length === 1 ? '' : 's'} selected` : 'Select one or more PDFs'}
               </span>
             </div>
 
             {documentsLoading ? (
-              <div
-                className="panel-surface p-4 text-center"
-                style={{
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Loading your uploaded
-                notes...
+              <div className="panel-surface p-4 text-center" style={{ color: '#8a94a6' }}>
+                Loading your uploaded notes...
               </div>
             ) : documentsError ? (
-              <div
-                className="alert alert-danger"
-                role="alert"
-              >
-                {documentsError}
+              <div className="alert alert-danger d-flex align-items-center justify-content-between gap-3" role="alert">
+                <span>{documentsError}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline-light"
+                  onClick={() => setDocumentsReloadKey((key) => key + 1)}
+                >
+                  Retry
+                </Button>
               </div>
-            ) : uploadedDocuments.length ===
-              0 ? (
-              <div
-                className="panel-surface p-4"
-                style={{
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                No processed PDFs
-                found. Upload your
-                study notes first,
-                then return here.
+            ) : uploadedDocuments.length === 0 ? (
+              <div className="panel-surface p-4" style={{ color: '#8a94a6' }}>
+                No processed PDFs found. Upload your study notes first, then return here.
               </div>
             ) : (
               <div className="d-flex flex-wrap gap-2">
-                {uploadedDocuments.map(
-                  (document) => {
-                    const isActive =
-                      selectedSubjects.includes(
-                        document.document_id
-                      )
+                {uploadedDocuments.map((document) => {
+                  const isActive = selectedSubjects.includes(document.document_id)
+                  const label =
+                    document.subject ||
+                    document.filename?.replace(/\.pdf$/i, '') ||
+                    'Uploaded Notes'
 
-                    const label =
-                      document.subject ||
-                      document.filename?.replace(
-                        /\.pdf$/i,
-                        ''
-                      ) ||
-                      'Uploaded Notes'
-
-                    return (
-                      <Button
-                        key={
-                          document.document_id
-                        }
-                        type="button"
-                        size="sm"
-                        className={`subject-chip ${
-                          isActive
-                            ? 'active'
-                            : ''
-                        }`}
-                        onClick={() =>
-                          toggleSubject(
-                            document.document_id
-                          )
-                        }
-                        disabled={
-                          isGenerating
-                        }
-                      >
-                        <i
-                          className="bi bi-file-earmark-pdf me-2"
-                          aria-hidden="true"
-                        />
-                        {label}
-                      </Button>
-                    )
-                  }
-                )}
+                  return (
+                    <Button
+                      key={document.document_id}
+                      type="button"
+                      size="sm"
+                      className={`subject-chip ${isActive ? 'active' : ''}`}
+                      onClick={() => toggleSubject(document.document_id)}
+                    >
+                      <i className="bi bi-file-earmark-pdf me-2" aria-hidden="true" />
+                      {label}
+                    </Button>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -1717,8 +1832,7 @@ export default function TestPage() {
                 className="m-0"
                 style={{
                   fontSize: 18,
-                  color:
-                    '#f8fafc',
+                  color: '#f8fafc',
                 }}
               >
                 Number of Questions
@@ -1726,8 +1840,7 @@ export default function TestPage() {
 
               <span
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Range 5-15
@@ -1742,21 +1855,16 @@ export default function TestPage() {
                 onChange={(event) =>
                   setQuestionCount(
                     Number(
-                      event.target
-                        .value
+                      event.target.value
                     )
                   )
-                }
-                disabled={
-                  isGenerating
                 }
               />
 
               <div
                 className="d-flex justify-content-between mt-2"
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                   fontSize: 13,
                 }}
               >
@@ -1772,8 +1880,7 @@ export default function TestPage() {
                 className="m-0"
                 style={{
                   fontSize: 18,
-                  color:
-                    '#f8fafc',
+                  color: '#f8fafc',
                 }}
               >
                 Custom Guidelines
@@ -1781,8 +1888,7 @@ export default function TestPage() {
 
               <span
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Optional session notes
@@ -1791,32 +1897,31 @@ export default function TestPage() {
 
             <Form.Control
               as="textarea"
-              rows={5}
-              value={
-                customGuidelines
-              }
+              rows={4}
+              value={customGuidelines}
               onChange={(event) =>
                 setCustomGuidelines(
                   event.target.value
                 )
               }
               placeholder="Add any reminders, focus areas, or constraints for this session..."
-              className="border-0"
-              disabled={
-                isGenerating
-              }
-              style={{
-                borderRadius: 20,
-                background:
-                  '#0d0d0d',
-                color:
-                  '#e2e8f0',
-                border:
-                  '1px solid #262626',
-                boxShadow:
-                  'none',
-              }}
+              className="custom-guidelines-input w-100"
             />
+            <div className="d-flex justify-content-between align-items-center mt-2 px-1">
+              <span style={{ fontSize: 13, color: '#94a3b8' }}>
+                Tip: E.g., &quot;Focus on graph algorithms&quot;, &quot;Make questions conceptual&quot;
+              </span>
+              {customGuidelines.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setCustomGuidelines('')}
+                  className="btn btn-link p-0 text-decoration-none"
+                  style={{ fontSize: 13, color: '#38bdf8' }}
+                >
+                  Clear notes
+                </button>
+              )}
+            </div>
           </div>
         </Card>
       </Col>
@@ -1829,8 +1934,7 @@ export default function TestPage() {
               style={{
                 letterSpacing:
                   '0.16em',
-                color:
-                  '#8a94a6',
+                color: '#8a94a6',
               }}
             >
               Session Summary
@@ -1840,8 +1944,7 @@ export default function TestPage() {
               className="m-0 fw-semibold"
               style={{
                 fontSize: 24,
-                color:
-                  '#f8fafc',
+                color: '#f8fafc',
               }}
             >
               Live preview
@@ -1852,17 +1955,14 @@ export default function TestPage() {
             <Card
               className="panel-surface"
               body
-              style={{
-                padding: 18,
-              }}
+              style={{ padding: 18 }}
             >
               <div
                 className="text-uppercase small mb-2"
                 style={{
                   letterSpacing:
                     '0.14em',
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Mode
@@ -1872,13 +1972,11 @@ export default function TestPage() {
                 className="fw-semibold"
                 style={{
                   fontSize: 22,
-                  color:
-                    '#f8fafc',
+                  color: '#f8fafc',
                 }}
               >
                 {mode
-                  ? mode ===
-                    'quiz'
+                  ? mode === 'quiz'
                     ? 'Quiz Mode'
                     : 'Viva Mode'
                   : 'Select a mode'}
@@ -1888,17 +1986,14 @@ export default function TestPage() {
             <Card
               className="panel-surface"
               body
-              style={{
-                padding: 18,
-              }}
+              style={{ padding: 18 }}
             >
               <div
                 className="text-uppercase small mb-2"
                 style={{
                   letterSpacing:
                     '0.14em',
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Subjects
@@ -1932,8 +2027,7 @@ export default function TestPage() {
               <div
                 className="mt-3"
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                   fontSize: 13,
                 }}
               >
@@ -1946,17 +2040,14 @@ export default function TestPage() {
             <Card
               className="panel-surface"
               body
-              style={{
-                padding: 18,
-              }}
+              style={{ padding: 18 }}
             >
               <div
                 className="text-uppercase small mb-2"
                 style={{
                   letterSpacing:
                     '0.14em',
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Question Count
@@ -1966,8 +2057,7 @@ export default function TestPage() {
                 className="fw-semibold"
                 style={{
                   fontSize: 22,
-                  color:
-                    '#f8fafc',
+                  color: '#f8fafc',
                 }}
               >
                 {questionCount}
@@ -1976,32 +2066,25 @@ export default function TestPage() {
               <div
                 className="mt-2"
                 style={{
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                   fontSize: 13,
                 }}
               >
-                Questions are generated
-                from all selected
-                uploaded PDFs when you
-                initialize the session.
+                Questions are generated from all selected uploaded PDFs when you initialize the session.
               </div>
             </Card>
 
             <Card
               className="panel-surface"
               body
-              style={{
-                padding: 18,
-              }}
+              style={{ padding: 18 }}
             >
               <div
                 className="text-uppercase small mb-2"
                 style={{
                   letterSpacing:
                     '0.14em',
-                  color:
-                    '#8a94a6',
+                  color: '#8a94a6',
                 }}
               >
                 Guidelines
@@ -2023,91 +2106,72 @@ export default function TestPage() {
               </div>
             </Card>
 
-            {generationError ? (
+            {isGenerating && (
               <div
-                className="alert alert-danger mb-0"
-                role="alert"
+                className="p-3 mb-2 rounded-4 text-start"
+                style={{
+                  background: 'rgba(56, 189, 248, 0.08)',
+                  border: '1px solid rgba(56, 189, 248, 0.3)',
+                }}
               >
-                {generationError}
+                <div className="d-flex align-items-center gap-2 mb-1" style={{ color: '#38bdf8', fontWeight: 600, fontSize: 14 }}>
+                  <Spinner animation="border" size="sm" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                  <span>Loading & Initializing Session...</span>
+                </div>
+                <div style={{ color: '#94a3b8', fontSize: 13, lineHeight: 1.5 }}>
+                  Preparing your tailored practice items and calibrating questions.
+                </div>
+              </div>
+            )}
+
+            {generationError && !isGenerating ? (
+              <div
+                className="p-3 mb-2 rounded-4 text-start d-flex align-items-start gap-2"
+                style={{
+                  background: 'rgba(239, 68, 68, 0.1)',
+                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  color: '#fca5a5',
+                  fontSize: 13,
+                }}
+              >
+                <i className="bi bi-exclamation-triangle-fill mt-1" style={{ color: '#ef4444' }} />
+                <div className="flex-grow-1">
+                  <div className="fw-semibold text-danger">Session Initialization Failed</div>
+                  <div>{generationError}</div>
+                </div>
               </div>
             ) : null}
 
-            {isGenerating ? (
-              <div
-                className="panel-surface p-4 text-center"
-                style={{
-                  borderRadius: 20,
-                  border:
-                    '1px solid rgba(56, 189, 248, 0.25)',
-                  background:
-                    'linear-gradient(180deg, rgba(56, 189, 248, 0.08), rgba(15, 23, 42, 0.95))',
-                }}
-              >
-                <div
-                  className="spinner-border mb-3"
-                  role="status"
-                  style={{
-                    width: 42,
-                    height: 42,
-                    color:
-                      '#38bdf8',
-                    borderWidth: 3,
-                  }}
-                >
-                  <span className="visually-hidden">
-                    Generating your test...
-                  </span>
-                </div>
-
-                <h4
-                  className="mb-2 fw-semibold"
-                  style={{
-                    color:
-                      '#f8fafc',
-                  }}
-                >
-                  Generating your
-                  test...
-                </h4>
-
-                <p
-                  className="mb-0"
-                  style={{
-                    color:
-                      '#8a94a6',
-                    lineHeight: 1.6,
-                  }}
-                >
-                  AI is creating
-                  questions from your
-                  selected PDFs. Please
-                  wait a moment.
-                </p>
-              </div>
-            ) : (
-              <Button
-                type="button"
-                size="lg"
-                className="w-100"
-                onClick={
-                  initializeSession
-                }
-                disabled={
-                  !mode ||
-                  documentsLoading ||
-                  uploadedDocuments.length ===
-                    0 ||
-                  selectedSubjects.length ===
-                    0
-                }
-                style={{
-                  borderRadius: 18,
-                  minHeight: 56,
-                }}
-              >
-                Initialize Session
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="lg"
+              className="w-100 d-flex align-items-center justify-content-center gap-2"
+              onClick={
+                initializeSession
+              }
+              disabled={
+                isGenerating ||
+                !mode ||
+                documentsLoading ||
+                uploadedDocuments.length === 0 ||
+                selectedSubjects.length === 0
+              }
+              style={{
+                borderRadius: 18,
+                minHeight: 56,
+                fontWeight: 600,
+                fontSize: 16,
+              }}
+            >
+              {isGenerating ? (
+                <>
+                  <Spinner as="span" animation="border" size="sm" role="status" aria-hidden="true" />
+                  <span>Generating AI Session...</span>
+                </>
+              ) : (
+                <span>Initialize Session</span>
+              )}
+            </Button>
           </Stack>
         </Card>
       </Col>
@@ -2124,8 +2188,7 @@ export default function TestPage() {
               style={{
                 letterSpacing:
                   '0.16em',
-                color:
-                  '#8a94a6',
+                color: '#8a94a6',
               }}
             >
               Quiz Mode
@@ -2135,12 +2198,12 @@ export default function TestPage() {
               className="m-0 fw-semibold"
               style={{
                 fontSize: 34,
-                color:
-                  '#f8fafc',
+                color: '#f8fafc',
               }}
             >
               Question{' '}
-              {currentQuestionIndex + 1}{' '}
+              {currentQuestionIndex +
+                1}{' '}
               of {questions.length}
             </h2>
           </div>
@@ -2152,13 +2215,12 @@ export default function TestPage() {
 
             <div
               style={{
-                color:
-                  '#8a94a6',
+                color: '#8a94a6',
                 fontSize: 13,
               }}
             >
-              Objective practice with
-              answer review
+              Objective practice with answer
+              review
             </div>
           </div>
         </div>
@@ -2195,23 +2257,64 @@ export default function TestPage() {
           />
 
           <h3
-            className="mb-4"
+            className="mb-3"
             style={{
               fontSize: 28,
               lineHeight: 1.3,
-              color:
-                '#f8fafc',
+              color: '#f8fafc',
             }}
           >
             {currentQuestion.question}
           </h3>
 
+          {currentQuestion.hint ? (
+            <div className="mb-4">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline-info"
+                onClick={() =>
+                  setRevealedHintId((prev) =>
+                    prev === currentQuestion.id ? null : currentQuestion.id
+                  )
+                }
+              >
+                <i
+                  className={`bi ${
+                    revealedHintId === currentQuestion.id
+                      ? 'bi-lightbulb-fill'
+                      : 'bi-lightbulb'
+                  } me-2`}
+                />
+                {revealedHintId === currentQuestion.id ? 'Hide Hint' : 'Show Hint'}
+              </Button>
+
+              {revealedHintId === currentQuestion.id ? (
+                <div
+                  className="mt-2 p-3 rounded-3"
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    color: '#bae6fd',
+                    fontSize: 14,
+                  }}
+                >
+                  <strong className="me-1">Hint:</strong>
+                  {currentQuestion.hint}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="mb-4" />
+          )}
+
           <div className="d-grid gap-3">
-            {(Array.isArray(
-              currentQuestion.options
-            )
-              ? currentQuestion.options
-              : []
+            {(
+              Array.isArray(
+                currentQuestion.options
+              )
+                ? currentQuestion.options
+                : []
             ).map((option) => {
               const selected =
                 answers[
@@ -2220,9 +2323,7 @@ export default function TestPage() {
 
               return (
                 <Button
-                  key={
-                    option.id
-                  }
+                  key={option.id}
                   type="button"
                   className={`question-option ${
                     selected
@@ -2254,7 +2355,8 @@ export default function TestPage() {
                           selected
                             ? '#7dd3fc'
                             : '#8a94a6',
-                        flex: '0 0 auto',
+                        flex:
+                          '0 0 auto',
                       }}
                     >
                       {String(
@@ -2319,8 +2421,7 @@ export default function TestPage() {
             <div
               className="d-flex align-items-center gap-2"
               style={{
-                color:
-                  '#8a94a6',
+                color: '#8a94a6',
               }}
             >
               <i
@@ -2367,9 +2468,7 @@ export default function TestPage() {
                   onClick={
                     handleSubmitQuiz
                   }
-                  disabled={
-                    submitting
-                  }
+                  disabled={submitting}
                   style={{
                     minWidth: 132,
                     minHeight: 48,
@@ -2388,8 +2487,7 @@ export default function TestPage() {
       <Card className="panel-surface p-5 text-center">
         <h4
           style={{
-            color:
-              '#f8fafc',
+            color: '#f8fafc',
           }}
         >
           No quiz questions available
@@ -2397,22 +2495,76 @@ export default function TestPage() {
 
         <p
           style={{
-            color:
-              '#8a94a6',
+            color: '#8a94a6',
           }}
         >
           Please return to setup and try again.
         </p>
 
         <Button
-          onClick={
-            resetToSetup
-          }
+          onClick={resetToSetup}
         >
           Return to Home
         </Button>
       </Card>
     )
+
+  const computedMastery = useMemo(() => {
+    if (!masteryResult) return null
+    if (Array.isArray(masteryResult)) {
+      if (masteryResult.length === 0) return null
+      const valid = masteryResult.filter(
+        (m) =>
+          m &&
+          (m.mastery_percentage !== undefined ||
+            m.mastery_score !== undefined)
+      )
+      if (valid.length === 0) return null
+      const scores = valid
+        .map((m) =>
+          Number(
+            m.mastery_percentage ??
+              (typeof m.mastery_score === 'number' ? m.mastery_score * 100 : 0)
+          )
+        )
+        .filter((v) => !isNaN(v))
+      const avgScore =
+        scores.length > 0
+          ? Math.round(
+              scores.reduce((a, b) => a + b, 0) / scores.length
+            )
+          : 0
+      const subjects = [
+        ...new Set(valid.map((m) => m.subject).filter(Boolean)),
+      ]
+      const topicsCount = valid.length
+      return {
+        percentage: avgScore,
+        label:
+          subjects.length > 0
+            ? `${subjects.join(', ')} • ${topicsCount} topic${
+                topicsCount > 1 ? 's' : ''
+              }`
+            : `${topicsCount} topic${
+                topicsCount > 1 ? 's' : ''
+              } updated`,
+      }
+    }
+    const score = Math.round(
+      Number(
+        masteryResult.mastery_percentage ??
+          (typeof masteryResult.mastery_score === 'number'
+            ? masteryResult.mastery_score * 100
+            : 0)
+      )
+    )
+    return {
+      percentage: isNaN(score) ? 0 : score,
+      label: `${masteryResult.subject || 'General'} • ${
+        masteryResult.topic || 'General'
+      }`,
+    }
+  }, [masteryResult])
 
   const resultsView =
     sessionState === 'results' &&
@@ -2429,33 +2581,54 @@ export default function TestPage() {
             subtitle:
               'Score across all submitted questions',
             accent: true,
+            statusColor:
+              quizResults.accuracy >= 70
+                ? '#22c55e'
+                : quizResults.accuracy >= 50
+                ? '#38bdf8'
+                : '#f59e0b',
           },
+
           {
             title: 'Mastery',
-            value:
-              masteryResult
-                ? `${masteryResult.mastery_percentage}%`
-                : 'N/A',
-            subtitle:
-              masteryResult
-                ? `${masteryResult.subject} • ${masteryResult.topic}`
-                : 'BKT-based mastery score',
+            value: computedMastery
+              ? `${computedMastery.percentage}%`
+              : `${quizResults.accuracy}%`,
+            subtitle: computedMastery
+              ? computedMastery.label
+              : 'BKT-based knowledge score',
             accent: true,
+            statusColor:
+              (computedMastery?.percentage ?? quizResults.accuracy) >=
+              70
+                ? '#22c55e'
+                : (computedMastery?.percentage ??
+                    quizResults.accuracy) >= 50
+                ? '#38bdf8'
+                : '#f59e0b',
           },
+
           {
             title: 'Correct',
             value:
               quizResults.correctCount,
             subtitle:
               'Questions matched with the key',
+            statusColor: '#22c55e',
           },
+
           {
             title: 'Incorrect',
             value:
               quizResults.incorrectCount,
             subtitle:
               'Questions needing another pass',
+            statusColor:
+              quizResults.incorrectCount > 0
+                ? '#f87171'
+                : '#22c55e',
           },
+
           {
             title: 'Time Elapsed',
             value:
@@ -2465,6 +2638,7 @@ export default function TestPage() {
             subtitle:
               'Total active quiz time',
           },
+
           {
             title: 'Items Reviewed',
             value:
@@ -2525,9 +2699,7 @@ export default function TestPage() {
 
                   return (
                     <ExpandableRow
-                      key={
-                        item.id
-                      }
+                      key={item.id}
                       item={{
                         ...item,
                         questionPreview:
@@ -2635,356 +2807,12 @@ export default function TestPage() {
         'results' &&
       mode === 'viva' &&
       vivaResults ? (
-      <ResultsShell
-        title="Viva Results"
-        eyebrow="Practice Complete"
+      <VivaResultsView
+        results={vivaResults}
+        computedMastery={computedMastery}
         onReset={resetToSetup}
-        summaryCards={[
-          {
-            title:
-              'Overall Performance',
-            value:
-              vivaResults.performanceLabel,
-            subtitle:
-              'Qualitative viva assessment',
-            accent: true,
-          },
-          {
-            title:
-              'Strengths',
-            value:
-              vivaResults.strengths.length,
-            subtitle:
-              'Areas showing solid articulation',
-          },
-          {
-            title:
-              'Areas To Improve',
-            value:
-              vivaResults.areasToImprove.length,
-            subtitle:
-              'Focus points for the next session',
-          },
-          {
-            title:
-              'Time Elapsed',
-            value:
-              formatDuration(
-                vivaResults.timeElapsedSeconds
-              ),
-            subtitle:
-              'Total active viva time',
-          },
-        ]}
-        footerNote={{
-          left: 'Transcript entries expand to show the full examiner prompt and student response.',
-          right: `${vivaResults.reviewedCount} exchanges reviewed`,
-        }}
-      >
-        <Row className="g-3 mb-4">
-          <Col lg={6}>
-            <Card
-              className="panel-surface h-100"
-              body
-              style={{
-                padding: 18,
-              }}
-            >
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.14em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Strengths
-              </div>
-
-              <ul
-                className="m-0 ps-3"
-                style={{
-                  color:
-                    '#e2e8f0',
-                  lineHeight:
-                    1.7,
-                }}
-              >
-                {Array.isArray(
-                  vivaResults.strengths
-                ) &&
-                  vivaResults.strengths.map(
-                    (item) => (
-                      <li
-                        key={
-                          item
-                        }
-                      >
-                        {item}
-                      </li>
-                    )
-                  )}
-              </ul>
-            </Card>
-          </Col>
-
-          <Col lg={6}>
-            <Card
-              className="panel-surface h-100"
-              body
-              style={{
-                padding: 18,
-              }}
-            >
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.14em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Areas To Improve
-              </div>
-
-              <ul
-                className="m-0 ps-3"
-                style={{
-                  color:
-                    '#e2e8f0',
-                  lineHeight:
-                    1.7,
-                }}
-              >
-                {Array.isArray(
-                  vivaResults.areasToImprove
-                ) &&
-                  vivaResults.areasToImprove.map(
-                    (item) => (
-                      <li
-                        key={
-                          item
-                        }
-                      >
-                        {item}
-                      </li>
-                    )
-                  )}
-              </ul>
-            </Card>
-          </Col>
-        </Row>
-
-        <Card className="panel-surface p-4 p-xl-5">
-          <div className="d-flex align-items-center justify-content-between gap-3 mb-4">
-            <div>
-              <div
-                className="text-uppercase small mb-2"
-                style={{
-                  letterSpacing:
-                    '0.16em',
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                Transcript Review
-              </div>
-
-              <h3
-                className="m-0 fw-semibold"
-                style={{
-                  fontSize: 28,
-                  color:
-                    '#f8fafc',
-                }}
-              >
-                Examiner and student
-                exchanges
-              </h3>
-            </div>
-
-            <Badge className="summary-badge rounded-pill px-3 py-2">
-              Viva Mode
-            </Badge>
-          </div>
-
-          <div className="d-flex flex-column gap-3">
-            {Array.isArray(
-              vivaResults.transcript
-            ) &&
-            vivaResults.transcript.length ? (
-              vivaResults.transcript.map(
-                (entry) => {
-                  const expanded =
-                    Boolean(
-                      expandedRows[
-                        entry.id
-                      ]
-                    )
-
-                  return (
-                    <div
-                      key={
-                        entry.id
-                      }
-                      className="review-row"
-                    >
-                      <button
-                        type="button"
-                        className="review-toggle w-100 border-0 bg-transparent text-start text-light p-3 p-md-4"
-                        onClick={() =>
-                          toggleExpandedRow(
-                            entry.id
-                          )
-                        }
-                        style={{
-                          outline:
-                            'none',
-                        }}
-                      >
-                        <div className="d-flex align-items-start justify-content-between gap-3">
-                          <div className="flex-grow-1">
-                            <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
-                              <Badge className="summary-badge rounded-pill px-3 py-2">
-                                {
-                                  entry.subjectName
-                                }
-                              </Badge>
-
-                              <Badge className="summary-badge rounded-pill px-3 py-2">
-                                {
-                                  entry.category
-                                }
-                              </Badge>
-                            </div>
-
-                            <div
-                              className="fw-semibold mb-2"
-                              style={{
-                                color:
-                                  '#f8fafc',
-                              }}
-                            >
-                              Examiner:{' '}
-                              {
-                                entry.examinerText
-                              }
-                            </div>
-
-                            <div
-                              style={{
-                                color:
-                                  '#8a94a6',
-                              }}
-                            >
-                              Student:{' '}
-                              {
-                                entry.studentText
-                              }
-                            </div>
-                          </div>
-
-                          <i
-                            className={`bi ${
-                              expanded
-                                ? 'bi-chevron-up'
-                                : 'bi-chevron-down'
-                            }`}
-                            aria-hidden="true"
-                            style={{
-                              color:
-                                '#8a94a6',
-                              fontSize: 18,
-                            }}
-                          />
-                        </div>
-                      </button>
-
-                      <Collapse
-                        in={
-                          expanded
-                        }
-                      >
-                        <div>
-                          <div className="px-3 px-md-4 pb-4 pt-0">
-                            <hr className="soft-divider my-0 mb-3" />
-
-                            <div
-                              style={{
-                                color:
-                                  '#e2e8f0',
-                                lineHeight:
-                                  1.6,
-                              }}
-                            >
-                              <div className="mb-2">
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Source:
-                                </span>{' '}
-                                {
-                                  entry.sourceLabel
-                                }
-                              </div>
-
-                              <div className="mb-2">
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Examiner
-                                  prompt:
-                                </span>{' '}
-                                {
-                                  entry.examinerText
-                                }
-                              </div>
-
-                              <div>
-                                <span
-                                  style={{
-                                    color:
-                                      '#8a94a6',
-                                  }}
-                                >
-                                  Student
-                                  response:
-                                </span>{' '}
-                                {
-                                  entry.studentText
-                                }
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </Collapse>
-                    </div>
-                  )
-                }
-              )
-            ) : (
-              <div
-                className="panel-surface p-4 text-center"
-                style={{
-                  color:
-                    '#8a94a6',
-                }}
-              >
-                No transcript exchanges
-                were recorded.
-              </div>
-            )}
-          </div>
-        </Card>
-      </ResultsShell>
+        resetLabel="Return to Home"
+      />
     ) : null
 
   return (
@@ -2994,8 +2822,56 @@ export default function TestPage() {
       </style>
 
       <div className="page-frame">
-        {sessionState ===
-        'setup' ? (
+        {sessionState === 'setup' && targetTopic && targetStatus !== 'idle' ? (
+          <div
+            className="hero-shell p-4 p-xl-5 mb-4 text-center"
+            style={{ maxWidth: 640, margin: '40px auto' }}
+          >
+            <div
+              className="text-uppercase small mb-2"
+              style={{ letterSpacing: '0.16em', color: '#8a94a6' }}
+            >
+              Targeted Practice
+            </div>
+            <h2 className="fw-semibold mb-3" style={{ color: '#f8fafc', fontSize: 28 }}>
+              {targetTopic}
+              {targetSubject ? (
+                <span style={{ color: '#94a3b8', fontSize: 16 }}> · {targetSubject}</span>
+              ) : null}
+            </h2>
+
+            {targetStatus === 'loading' ? (
+              <>
+                <Spinner animation="border" style={{ color: '#38bdf8' }} />
+                <p className="mt-3 mb-0" style={{ color: '#94a3b8' }}>
+                  Preparing questions on {targetTopic} from your notes...
+                </p>
+              </>
+            ) : (
+              <>
+                <div
+                  className="p-3 mb-3 rounded-4 text-start"
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.1)',
+                    border: '1px solid rgba(239, 68, 68, 0.3)',
+                    color: '#fca5a5',
+                    fontSize: 14,
+                  }}
+                >
+                  {targetError}
+                </div>
+                <div className="d-flex gap-2 justify-content-center flex-wrap">
+                  <Button onClick={startTargetedPractice}>Try again</Button>
+                  <Button variant="outline-light" onClick={leaveTargetedPractice}>
+                    Choose notes manually
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {sessionState === 'setup' && !(targetTopic && targetStatus !== 'idle') ? (
           <div className="hero-shell p-4 p-xl-5 mb-4 d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3 gap-lg-4">
             <div>
               <div
@@ -3024,8 +2900,7 @@ export default function TestPage() {
           </div>
         ) : null}
 
-        {sessionState ===
-        'setup'
+        {sessionState === 'setup' && !(targetTopic && targetStatus !== 'idle')
           ? setupView
           : null}
 
@@ -3034,19 +2909,30 @@ export default function TestPage() {
           ? quizView
           : null}
 
-        {sessionState ===
-        'viva' ? (
+        {sessionState === 'viva' ? (
           <VivaRoom
-            questions={
-              questions
-            }
-            initialQuestionIndex={
-              currentQuestionIndex
-            }
-            onComplete={
-              handleVivaComplete
-            }
+            questions={questions}
+            initialQuestionIndex={currentQuestionIndex}
+            studentId={user?.student_id || user?.id || null}
+            documentIds={selectedSubjects}
+            elapsedLabel={elapsedLabel}
+            onComplete={handleVivaComplete}
           />
+        ) : null}
+
+        {sessionState === 'results' && masterySaveError ? (
+          <div
+            className="p-3 mb-3 rounded-4"
+            style={{
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.4)',
+              color: '#fcd34d',
+              fontSize: 14,
+            }}
+          >
+            <i className="bi bi-exclamation-triangle-fill me-2" />
+            {masterySaveError}
+          </div>
         ) : null}
 
         {resultsView}

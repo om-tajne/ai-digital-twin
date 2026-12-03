@@ -1,4 +1,3 @@
-
 import { useState, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import DatePicker from "react-datepicker";
@@ -315,7 +314,6 @@ const SignupForm = () => {
 
       <div className="signup-page d-flex justify-content-center align-items-center">
         <div className="signup-card">
-
           <h3 className="text-center signup-title mb-2">
             Create Your Student Profile
           </h3>
@@ -325,7 +323,6 @@ const SignupForm = () => {
           </p>
 
           <form onSubmit={handleSubmit}>
-
             <div className="mb-3">
               <label className="form-label">Full Name</label>
               <input
@@ -481,7 +478,6 @@ const SignupForm = () => {
                 Login
               </Link>
             </p>
-
           </form>
         </div>
       </div>

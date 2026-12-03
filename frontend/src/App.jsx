@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Link } from "react-router-dom";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 
 import Header from "./components/Header";
 import Footer from "./components/Footer";
@@ -17,33 +17,8 @@ import StudyPlanner from "./pages/StudyPlanner";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider } from "./context/AuthProvider";
 import ProtectedRoute from "./components/ProtectedRoute";
-
-function InfoPage({ title, description }) {
-  return (
-    <div
-      className="container py-5 text-light text-center"
-      style={{ minHeight: "60vh" }}
-    >
-      <div
-        className="card bg-dark border-secondary p-5 mx-auto"
-        style={{
-          maxWidth: "600px",
-          borderRadius: "16px",
-        }}
-      >
-        <h2 className="fw-bold mb-3 text-info">{title}</h2>
-
-        <p className="lead text-muted mb-4">{description}</p>
-
-        <Link to="/" className="btn btn-outline-info px-4">
-          Return Home
-        </Link>
-      </div>
-    </div>
-  );
-}
 
 function App() {
   return (
@@ -56,15 +31,9 @@ function App() {
 
           <Route path="/login" element={<Login />} />
 
-          <Route
-  path="/forgotpassword"
-  element={<ForgotPassword />}
-/>
+          <Route path="/forgotpassword" element={<ForgotPassword />} />
 
-<Route
-  path="/reset-password"
-  element={<ResetPassword />}
-/>
+          <Route path="/reset-password" element={<ResetPassword />} />
 
           <Route path="/signup" element={<Signup />} />
 

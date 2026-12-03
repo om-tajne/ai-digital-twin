@@ -21,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.auth_service import create_student_token
 from database.session import SessionLocal
 from database.models import Student, StudentMastery, MasterySnapshot
 from app.services.mastery_service import update_bkt_probability, BKT_P_L0
@@ -29,6 +30,10 @@ client = TestClient(app)
 
 # All routes are mounted at /api/v1 in app/main.py
 API = "/api/v1"
+
+
+def _auth_headers(student_id: str, email: str = "bkt_test@example.com") -> dict:
+    return {"Authorization": f"Bearer {create_student_token(student_id, email)}"}
 
 
 @pytest.fixture
@@ -64,13 +69,14 @@ def student():
 # ------------------------------------------------------------------
 
 def test_mastery_update_success_first_update(student):
+    headers = _auth_headers(student)
     payload = {
         "student_id": student,
         "subject": "Physics",
         "topic": "Kinematics",
         "is_correct": True,
     }
-    resp = client.post(f"{API}/mastery/update", json=payload)
+    resp = client.post(f"{API}/mastery/update", json=payload, headers=headers)
     assert resp.status_code == 200
 
     body = resp.json()
@@ -88,43 +94,44 @@ def test_mastery_update_success_first_update(student):
 
 
 def test_mastery_update_math_matches_bkt_formula_across_multiple_updates(student):
+    headers = _auth_headers(student)
     payload = {
         "student_id": student,
         "subject": "Chemistry",
         "topic": "Stoichiometry",
         "is_correct": True,
     }
-    first = client.post(f"{API}/mastery/update", json=payload).json()
+    first = client.post(f"{API}/mastery/update", json=payload, headers=headers).json()
     expected_after_first = update_bkt_probability(BKT_P_L0, True)
     assert first["mastery_score"] == expected_after_first
 
     payload["is_correct"] = False
-    second = client.post(f"{API}/mastery/update", json=payload).json()
+    second = client.post(f"{API}/mastery/update", json=payload, headers=headers).json()
     expected_after_second = update_bkt_probability(expected_after_first, False)
     assert second["mastery_score"] == expected_after_second
     assert second["total_questions"] == 2
     assert second["correct_answers"] == 1
 
 
-def test_mastery_update_invalid_uuid_returns_400():
+def test_mastery_update_invalid_uuid_returns_400(student):
     payload = {
         "student_id": "not-a-uuid",
         "subject": "Physics",
         "topic": "Kinematics",
         "is_correct": True,
     }
-    resp = client.post(f"{API}/mastery/update", json=payload)
+    resp = client.post(f"{API}/mastery/update", json=payload, headers=_auth_headers(student))
     assert resp.status_code == 400
 
 
-def test_mastery_update_nonexistent_student_returns_404():
+def test_mastery_update_nonexistent_student_returns_404(student):
     payload = {
         "student_id": str(uuid.uuid4()),  # valid uuid, no matching row
         "subject": "Physics",
         "topic": "Kinematics",
         "is_correct": True,
     }
-    resp = client.post(f"{API}/mastery/update", json=payload)
+    resp = client.post(f"{API}/mastery/update", json=payload, headers=_auth_headers(student))
     assert resp.status_code == 404
 
 
@@ -135,7 +142,7 @@ def test_mastery_update_missing_field_returns_422(student):
         # "topic" omitted on purpose
         "is_correct": True,
     }
-    resp = client.post(f"{API}/mastery/update", json=payload)
+    resp = client.post(f"{API}/mastery/update", json=payload, headers=_auth_headers(student))
     assert resp.status_code == 422
 
 
@@ -144,14 +151,15 @@ def test_mastery_update_missing_field_returns_422(student):
 # ------------------------------------------------------------------
 
 def test_get_mastery_returns_created_record(student):
+    headers = _auth_headers(student)
     client.post(f"{API}/mastery/update", json={
         "student_id": student,
         "subject": "Biology",
         "topic": "Cell Structure",
         "is_correct": True,
-    })
+    }, headers=headers)
 
-    resp = client.get(f"{API}/mastery/{student}")
+    resp = client.get(f"{API}/mastery/{student}", headers=headers)
     assert resp.status_code == 200
 
     records = resp.json()["mastery"]
@@ -162,13 +170,13 @@ def test_get_mastery_returns_created_record(student):
     assert matching[0]["total_questions"] == 1
 
 
-def test_get_mastery_invalid_uuid_returns_400():
-    resp = client.get(f"{API}/mastery/not-a-uuid")
+def test_get_mastery_invalid_uuid_returns_400(student):
+    resp = client.get(f"{API}/mastery/not-a-uuid", headers=_auth_headers(student))
     assert resp.status_code == 400
 
 
 def test_get_mastery_empty_for_student_with_no_records(student):
-    resp = client.get(f"{API}/mastery/{student}")
+    resp = client.get(f"{API}/mastery/{student}", headers=_auth_headers(student))
     assert resp.status_code == 200
     assert resp.json()["mastery"] == []
 
@@ -178,17 +186,18 @@ def test_get_mastery_empty_for_student_with_no_records(student):
 # ------------------------------------------------------------------
 
 def test_mastery_history_returns_snapshots_in_order(student):
+    headers = _auth_headers(student)
     payload = {
         "student_id": student,
         "subject": "Maths",
         "topic": "Calculus",
         "is_correct": True,
     }
-    client.post(f"{API}/mastery/update", json=payload)
+    client.post(f"{API}/mastery/update", json=payload, headers=headers)
     payload["is_correct"] = False
-    client.post(f"{API}/mastery/update", json=payload)
+    client.post(f"{API}/mastery/update", json=payload, headers=headers)
 
-    resp = client.get(f"{API}/mastery-history/{student}")
+    resp = client.get(f"{API}/mastery-history/{student}", headers=headers)
     assert resp.status_code == 200
 
     history = resp.json()["history"]
@@ -202,6 +211,7 @@ def test_mastery_history_returns_snapshots_in_order(student):
 # ------------------------------------------------------------------
 
 def test_submit_test_updates_mastery(student):
+    headers = _auth_headers(student)
     create_payload = {
         "student_id": student,
         "title": "Quick Quiz",
@@ -214,7 +224,7 @@ def test_submit_test_updates_mastery(student):
             }
         ],
     }
-    create_resp = client.post(f"{API}/tests", json=create_payload)
+    create_resp = client.post(f"{API}/tests", json=create_payload, headers=headers)
     assert create_resp.status_code == 200
     test_body = create_resp.json()
     test_id = test_body["test_id"]
@@ -225,7 +235,7 @@ def test_submit_test_updates_mastery(student):
             {"question_id": question_id, "answer": "Ganga"},
         ]
     }
-    submit_resp = client.post(f"{API}/tests/{test_id}/submit", json=submit_payload)
+    submit_resp = client.post(f"{API}/tests/{test_id}/submit", json=submit_payload, headers=headers)
     assert submit_resp.status_code == 200
 
     submit_body = submit_resp.json()
@@ -233,7 +243,7 @@ def test_submit_test_updates_mastery(student):
     assert submit_body["total_questions"] == 1
     assert submit_body["results"][0]["is_correct"] is True
 
-    mastery_resp = client.get(f"{API}/mastery/{student}")
+    mastery_resp = client.get(f"{API}/mastery/{student}", headers=headers)
     rivers = [r for r in mastery_resp.json()["mastery"] if r["topic"] == "Rivers"]
     assert len(rivers) == 1
     assert rivers[0]["correct_answers"] == 1

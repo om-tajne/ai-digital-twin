@@ -1,11 +1,4 @@
-
-import React, {
-  useState,
-  useEffect,
-  useContext,
-  useMemo,
-} from "react";
-
+import React, { useState, useEffect, useContext, useMemo } from "react";
 import {
   XAxis,
   YAxis,
@@ -37,15 +30,10 @@ import {
 
 import { AuthContext } from "../context/AuthContext";
 
-// ======================================================
-// API CONFIGURATION
-// ======================================================
-
+// Set VITE_API_URL (Vite) or REACT_APP_API_URL (CRA) in production.
 const API_URL =
-  (typeof import.meta !== "undefined" &&
-    import.meta.env?.VITE_API_URL) ||
-  (typeof process !== "undefined" &&
-    process.env?.REACT_APP_API_URL) ||
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) ||
+  (typeof process !== "undefined" && process.env?.REACT_APP_API_URL) ||
   "http://localhost:8000";
 
 // ======================================================
@@ -180,24 +168,17 @@ const extractStruggleRows = (data) => {
 
 export default function ParentsOverview() {
   const { user } = useContext(AuthContext) || {};
+  const studentId = String(user?.student_id || user?.id || "");
 
-  const studentProfile =
-    user?.student || user || {};
-
-  const studentId = String(
-    studentProfile?.student_id ||
-    studentProfile?.id ||
-    studentProfile?._id ||
-    ""
-  );
-
-  const [dashData, setDashData] =
-    useState(EMPTY_DASHBOARD);
-
-  const [dashLoading, setDashLoading] =
-    useState(true);
-
+  const [dashData, setDashData] = useState(EMPTY_DASHBOARD);
+  const [studentsLoading, setStudentsLoading] = useState(true);
+  const [dashLoading, setDashLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const [guardianStudents, setGuardianStudents] = useState([]);
+  const [selectedStudentId, setSelectedStudentId] = useState(
+    user?.student_id ? String(user.student_id) : ""
+  );
 
   const [filterSubject, setFilterSubject] =
     useState("ALL");
@@ -211,302 +192,101 @@ export default function ParentsOverview() {
   const [activeTopicModal, setActiveTopicModal] =
     useState(null);
 
-  // ====================================================
-  // FETCH STUDENT PROGRESS
-  // ====================================================
+  // This view now uses the currently logged-in student's account.
+  const studentId = String(user?.student_id || user?.student?.student_id || user?.id || user?._id || "");
 
+  // Use the student already authenticated in AuthContext. No guardian login/token is needed.
   useEffect(() => {
-    if (!studentId) {
+    const profile = user?.student || user || null;
+    const id = String(profile?.student_id || profile?.id || profile?._id || "");
+    setStudentsLoading(false);
+    if (!id) {
+      setGuardianStudents([]);
+      setSelectedStudentId("");
+      setDashData(EMPTY_DASHBOARD);
+      setError("Student ID is missing from the logged-in user. Check AuthContext login response.");
+      return;
+    }
+    const normalized = {
+      ...profile,
+      student_id: id,
+      full_name: profile?.full_name || profile?.name || profile?.username || "Student",
+      grade: profile?.grade || profile?.class || "—",
+      board: profile?.board || "—",
+    };
+    setGuardianStudents([normalized]);
+    setSelectedStudentId(id);
+    setError("");
+  }, [studentId]);
+
+  // Fetch progress using the logged-in student's ID; never call guardian-only routes.
+  useEffect(() => {
+    if (!selectedStudentId) {
       setDashData(EMPTY_DASHBOARD);
       setDashLoading(false);
-
-      setError(
-        "Student ID is missing from the logged-in user. Please check AuthContext."
-      );
-
       return undefined;
     }
-
     const controller = new AbortController();
-
     const loadStudentProgress = async () => {
       setDashLoading(true);
       setError("");
 
       try {
-        const encodedId = encodeURIComponent(studentId);
+        const [masteryResponse, strugglesResponse] = await Promise.all([
+          fetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
+          fetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
+        ]);
+        const [masteryRaw, strugglesRaw] = await Promise.all([
+          masteryResponse.json().catch(() => ({})),
+          strugglesResponse.json().catch(() => ({})),
+        ]);
+        if (!masteryResponse.ok) throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryResponse.status}).`);
+        if (!strugglesResponse.ok) throw new Error(strugglesRaw?.detail || `Struggles request failed (${strugglesResponse.status}).`);
 
-        const [masteryResponse, strugglesResponse] =
-          await Promise.all([
-            fetch(
-              `${API_URL}/api/v1/mastery/${encodedId}`,
-              { signal: controller.signal }
-            ),
-
-            fetch(
-              `${API_URL}/api/v1/struggles/${encodedId}`,
-              { signal: controller.signal }
-            ),
-          ]);
-
-        const [masteryRaw, strugglesRaw] =
-          await Promise.all([
-            masteryResponse.json().catch(() => ({})),
-            strugglesResponse.json().catch(() => ({})),
-          ]);
-
-        if (!masteryResponse.ok) {
-          throw new Error(
-            masteryRaw?.detail ||
-            `Mastery request failed (${masteryResponse.status}).`
-          );
-        }
-
-        if (!strugglesResponse.ok) {
-          throw new Error(
-            strugglesRaw?.detail ||
-            `Struggles request failed (${strugglesResponse.status}).`
-          );
-        }
-
-        const masteryRows =
-          extractMasteryRows(masteryRaw);
-
-        const struggleRows =
-          extractStruggleRows(strugglesRaw);
-
-        // Normalize mastery records
-        const topics = masteryRows.map((item) => {
-          const score = toPercent(
-            item.percentage ??
-            item.mastery_percentage ??
-            item.mastery_score ??
-            item.mastery ??
-            item.score ??
-            item.p_mastery
-          );
-
-          return {
-            ...item,
-
-            topic:
-              item.topic ||
-              item.topic_name ||
-              item.knowledge_component ||
-              "Topic",
-
-            subject:
-              item.subject ||
-              item.subject_name ||
-              "General",
-
-            score,
-            percentage: score,
-            status: statusFromScore(score),
-          };
+        const profile = guardianStudents.find((item) => String(item.student_id) === String(selectedStudentId)) || user?.student || user || {};
+        const masteryRows = Array.isArray(masteryRaw) ? masteryRaw : (masteryRaw.mastery || masteryRaw.data?.mastery || masteryRaw.records || masteryRaw.data || []);
+        const struggleRows = Array.isArray(strugglesRaw) ? strugglesRaw : (strugglesRaw.struggles || strugglesRaw.data?.struggles || strugglesRaw.data || []);
+        const rows = Array.isArray(masteryRows) ? masteryRows : [];
+        const topics = rows.map((item) => {
+          const score = toPercent(item.percentage ?? item.mastery_percentage ?? item.mastery_score ?? item.mastery ?? item.score ?? item.p_mastery);
+          return { ...item, topic: item.topic || item.topic_name || item.knowledge_component || "Topic", subject: item.subject || item.subject_name || "General", score, percentage: score, status: statusFromScore(score) };
         });
-
-        // Calculate overall mastery
-        const average = topics.length
-          ? topics.reduce(
-              (sum, item) => sum + item.score,
-              0
-            ) / topics.length
-          : 0;
-
-        // Group topics by subject
+        const average = topics.length ? topics.reduce((sum, item) => sum + item.score, 0) / topics.length : 0;
         const subjectMap = new Map();
 
         topics.forEach((item) => {
-          const group =
-            subjectMap.get(item.subject) || {
-              name: item.subject,
-              total: 0,
-              topics: [],
-            };
-
+          const group = subjectMap.get(item.subject) || { name: item.subject, total: 0, topics: [] };
           group.total += item.score;
-
-          group.topics.push({
-            ...item,
-
-            percentage: item.score,
-
-            correct_answers:
-              item.correct_answers ??
-              item.correct_count ??
-              0,
-
-            total_questions:
-              item.total_questions ??
-              item.question_count ??
-              0,
-          });
-
+          group.topics.push({ ...item, percentage: item.score, correct_answers: item.correct_answers ?? item.correct_count ?? 0, total_questions: item.total_questions ?? item.question_count ?? 0 });
           subjectMap.set(item.subject, group);
         });
-
-        const subjects = Array.from(
-          subjectMap.values()
-        ).map((group) => ({
-          name: group.name,
-
-          average_score: Math.round(
-            group.total / group.topics.length
-          ),
-
-          mastered_topics:
-            group.topics.filter(
-              (topic) => topic.score >= 85
-            ).length,
-
-          total_topics: group.topics.length,
-
-          topics: group.topics,
-        }));
-
-        // Normalize struggle records
-        const normalizedStruggles =
-          struggleRows.map((item) => ({
-            ...item,
-
-            topic:
-              item.topic ||
-              item.topic_name ||
-              "Topic",
-
-            subject:
-              item.subject ||
-              item.subject_name ||
-              "General",
-
-            mastery_score:
-              item.mastery_score ??
-              item.mastery ??
-              item.score ??
-              item.percentage ??
-              0,
-          }));
-
-        // Student information
-        const normalizedStudent = {
-          ...studentProfile,
-
-          student_id: studentId,
-
-          full_name:
-            studentProfile?.full_name ||
-            studentProfile?.name ||
-            studentProfile?.username ||
-            "Student",
-
-          grade:
-            studentProfile?.grade ||
-            studentProfile?.class ||
-            "—",
-
-          board:
-            studentProfile?.board ||
-            "—",
-        };
-
-        // Update dashboard
+        const subjects = [...subjectMap.values()].map((group) => ({ name: group.name, average_score: Math.round(group.total / group.topics.length), mastered_topics: group.topics.filter((t) => t.score >= 85).length, total_topics: group.topics.length, topics: group.topics }));
+        const normalizedStruggles = (Array.isArray(struggleRows) ? struggleRows : []).map((item) => ({ ...item, topic: item.topic || item.topic_name || "Topic", subject: item.subject || item.subject_name || "General", mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? item.percentage ?? 0 }));
         setDashData({
           ...EMPTY_DASHBOARD,
-
-          student: normalizedStudent,
-
-          overall_stats: {
-            ...EMPTY_DASHBOARD.overall_stats,
-
-            overall_mastery: Math.round(average),
-
-            grade_label: normalizedStudent.grade,
-
-            total_topics: topics.length,
-
-            mastered_topics:
-              topics.filter(
-                (item) => item.score >= 85
-              ).length,
-
-            proficient_topics:
-              topics.filter(
-                (item) =>
-                  item.score >= 70 &&
-                  item.score < 85
-              ).length,
-
-            developing_topics:
-              topics.filter(
-                (item) =>
-                  item.score >= 50 &&
-                  item.score < 70
-              ).length,
-
-            struggling_topics:
-              topics.filter(
-                (item) => item.score < 50
-              ).length,
-          },
-
+          student: { ...profile, student_id: String(selectedStudentId), full_name: profile?.full_name || profile?.name || profile?.username || "Student", grade: profile?.grade || profile?.class || "—", board: profile?.board || "—" },
+          overall_stats: { ...EMPTY_DASHBOARD.overall_stats, overall_mastery: Math.round(average), grade_label: profile?.grade || profile?.class || "—", total_topics: topics.length, mastered_topics: topics.filter((t) => t.score >= 85).length, proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length, developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length, struggling_topics: topics.filter((t) => t.score < 50).length },
           subject_progress: subjects,
           topic_heatmap: topics,
           struggles: normalizedStruggles,
+          history_timeline: timeline,
+          ai_insights: aiInsights,
         });
-
-        if (!topics.length) {
-          setError(
-            "Student account loaded, but no mastery records are available yet. Complete a quiz or test to populate progress."
-          );
-        }
+        if (!topics.length) setError("Student account loaded, but no mastery records are available yet. Complete a quiz/test to populate progress.");
       } catch (err) {
         if (err.name === "AbortError") return;
-
-        console.error(
-          "Could not load student progress:",
-          err
-        );
-
-        setDashData({
-          ...EMPTY_DASHBOARD,
-
-          student: {
-            ...studentProfile,
-
-            student_id: studentId,
-
-            full_name:
-              studentProfile?.full_name ||
-              studentProfile?.name ||
-              "Student",
-
-            grade:
-              studentProfile?.grade ||
-              studentProfile?.class ||
-              "—",
-
-            board:
-              studentProfile?.board ||
-              "—",
-          },
-        });
-
-        setError(
-          err.message ||
-          "Unable to load student progress."
-        );
+        console.error("Could not load student progress:", err);
+        setDashData({ ...EMPTY_DASHBOARD, student: { ...(user?.student || user || {}), student_id: String(selectedStudentId), full_name: user?.full_name || user?.name || "Student", grade: user?.grade || "—", board: user?.board || "—" } });
+        setError(err.message || "Unable to load student progress.");
       } finally {
         if (!controller.signal.aborted) {
           setDashLoading(false);
         }
       }
     };
-
     loadStudentProgress();
-
     return () => controller.abort();
-  }, [studentId]);
+  }, [selectedStudentId, studentId]);
 
   // ====================================================
   // MODAL ESCAPE HANDLER
@@ -566,49 +346,24 @@ export default function ParentsOverview() {
     return ["ALL", ...Array.from(subjects)];
   }, [topic_heatmap]);
 
+  // Reset filters when they no longer exist for the newly selected student.
   useEffect(() => {
-    if (!subjectOptions.includes(filterSubject)) {
-      setFilterSubject("ALL");
-    }
+    if (!subjectOptions.includes(filterSubject)) setFilterSubject("ALL");
   }, [subjectOptions, filterSubject]);
 
-  // ====================================================
-  // FILTERED HEATMAP
-  // ====================================================
+  const filteredHeatmap = topic_heatmap.filter((tile) => {
+    const score = toPercent(tile.score);
+    const matchesSubject =
+      filterSubject === "ALL" ||
+      String(tile.subject || "").toLowerCase() === filterSubject.toLowerCase();
+    const matchesStatus = filterStatus === "ALL" || statusFromScore(score) === filterStatus;
+    return matchesSubject && matchesStatus;
+  });
 
-  const filteredHeatmap = useMemo(() => {
-    return topic_heatmap.filter((tile) => {
-      const score = toPercent(tile.score);
+  const mastery = clamp(overall_stats?.overall_mastery);
 
-      const matchesSubject =
-        filterSubject === "ALL" ||
-        String(tile.subject || "").toLowerCase() ===
-          filterSubject.toLowerCase();
-
-      const matchesStatus =
-        filterStatus === "ALL" ||
-        statusFromScore(score) === filterStatus;
-
-      return matchesSubject && matchesStatus;
-    });
-  }, [topic_heatmap, filterSubject, filterStatus]);
-
-  // ====================================================
-  // SUBJECT ACCORDION
-  // ====================================================
-
-  const toggleSubjectExpand = (subjectName) => {
-    setExpandedSubjects((previous) => ({
-      ...previous,
-      [subjectName]: !previous[subjectName],
-    }));
-  };
-
-  // ====================================================
-  // LOADING STATE
-  // ====================================================
-
-  if (dashLoading) {
+  // ---------- Loading / empty states ----------
+  if (studentsLoading || dashLoading) {
     return (
       <div className="po-root po-loading">
         <style>{STYLES}</style>
@@ -618,12 +373,8 @@ export default function ParentsOverview() {
             className="spinner-border po-spinner mb-3"
             role="status"
           />
-
-          <h4>Loading Guardian Portal...</h4>
-
-          <p>
-            Connecting student mastery data
-          </p>
+          <h4 className="fw-semibold">Loading Guardian Portal...</h4>
+          <p className="text-muted">Connecting live student mastery telemetry</p>
         </div>
       </div>
     );
@@ -637,23 +388,14 @@ export default function ParentsOverview() {
     return (
       <div className="po-root po-loading">
         <style>{STYLES}</style>
-
-        <div className="po-card po-empty-card text-center">
-          <ShieldCheck
-            size={42}
-            className="po-primary-icon mb-3"
-          />
-
-          <h3>Guardian Dashboard</h3>
-
-          <p className="po-muted">
-            {error ||
-              "No student information is available."}
+        <div className="po-card text-center" style={{ maxWidth: "560px", width: "100%" }}>
+          <ShieldCheck size={36} className="text-info mb-3" />
+          <h3 className="text-light mb-2">Guardian Dashboard</h3>
+          <p className="text-muted mb-0">
+            {error || "No linked student or learning activity is available yet."}
           </p>
-
-          <p className="po-muted small mb-0">
-            Please log in using the student account
-            and verify the student ID in AuthContext.
+          <p className="text-muted mt-2 mb-0" style={{ fontSize: "13px" }}>
+            Log in with the student account and confirm that its AuthContext includes a student ID.
           </p>
         </div>
       </div>
@@ -677,7 +419,7 @@ export default function ParentsOverview() {
         <div className="guardian-portal-bar">
           <div className="d-flex align-items-center gap-3 flex-wrap">
             <span className="portal-badge">
-              <ShieldCheck size={17} />
+              <ShieldCheck size={16} />
               Guardian Portal
             </span>
 
@@ -687,20 +429,32 @@ export default function ParentsOverview() {
             </span>
           </div>
 
-          <div className="student-info-header">
-            <div className="student-avatar">
-              <BookOpen size={19} />
-            </div>
-
-            <div>
-              <div className="student-header-name">
-                {student.full_name}
+          <div className="d-flex align-items-center gap-3 text-muted">
+            <Users size={16} className="text-info" />
+            {guardianStudents.length > 1 ? (
+              <div className="d-flex align-items-center gap-2">
+                <label htmlFor="po-student-select" style={{ fontSize: "13px", margin: 0 }}>
+                  Select Student:
+                </label>
+                <select
+                  id="po-student-select"
+                  className="form-select form-select-sm bg-dark text-light border-secondary shadow-none"
+                  style={{ minWidth: "200px", borderRadius: "8px", fontSize: "13px" }}
+                  value={selectedStudentId}
+                  onChange={(e) => setSelectedStudentId(e.target.value)}
+                >
+                  {guardianStudents.map((st) => (
+                    <option key={st.student_id} value={String(st.student_id)}>
+                      {st.full_name} ({st.grade} · {st.board})
+                    </option>
+                  ))}
+                </select>
               </div>
-
-              <div className="student-header-sub">
-                Grade {student.grade} · {student.board}
-              </div>
-            </div>
+            ) : (
+              <span>
+                Student: <strong>{student.full_name}</strong> ({student.grade} · {student.board})
+              </span>
+            )}
           </div>
         </div>
 
@@ -998,68 +752,39 @@ export default function ParentsOverview() {
               </p>
             </div>
 
-            <span className="topic-count">
-              {filteredHeatmap.length} Topics
-            </span>
-          </div>
-
-          {/* Subject Filters */}
-
-          <div className="filter-section">
-            <div className="filter-label">
-              <Filter size={14} />
-              Subject
+              <div className="d-flex flex-column gap-2">
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <span className="text-muted" style={{ fontSize: "12px" }}>
+                    <Filter size={12} className="me-1" /> Subject:
+                  </span>
+                  {subjectOptions.map((subj) => (
+                    <button
+                      key={subj}
+                      type="button"
+                      className={`filter-pill-btn ${filterSubject === subj ? "active" : ""}`}
+                      onClick={() => setFilterSubject(subj)}
+                    >
+                      {subj}
+                    </button>
+                  ))}
+                </div>
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <span className="text-muted" style={{ fontSize: "12px" }}>
+                    <Filter size={12} className="me-1" /> Status:
+                  </span>
+                  {STATUS_FILTERS.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      className={`filter-pill-btn ${filterStatus === s ? "active" : ""}`}
+                      onClick={() => setFilterStatus(s)}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-
-            <div className="filter-list">
-              {subjectOptions.map((subject) => (
-                <button
-                  key={subject}
-                  type="button"
-                  className={`filter-pill-btn ${
-                    filterSubject === subject
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() =>
-                    setFilterSubject(subject)
-                  }
-                >
-                  {subject}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Status Filters */}
-
-          <div className="filter-section">
-            <div className="filter-label">
-              <Filter size={14} />
-              Performance
-            </div>
-
-            <div className="filter-list">
-              {STATUS_FILTERS.map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  className={`filter-pill-btn ${
-                    filterStatus === status
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() =>
-                    setFilterStatus(status)
-                  }
-                >
-                  {status}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Heatmap Cards */}
 
           {filteredHeatmap.length === 0 ? (
             <div className="po-empty-state">
@@ -1068,86 +793,38 @@ export default function ParentsOverview() {
               <p>
                 No topics match the selected filters.
               </p>
-            </div>
-          ) : (
-            <div className="heatmap-grid">
-              {filteredHeatmap.map((tile, index) => {
-                const score = toPercent(tile.score);
-
-                const color =
-                  colorFromScore(score);
-
-                return (
-                  <div
-                    key={`${tile.subject}-${tile.topic}-${index}`}
-                    className="heatmap-tile"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() =>
-                      setActiveTopicModal(tile)
-                    }
-                    onKeyDown={onKeyActivate(() =>
-                      setActiveTopicModal(tile)
-                    )}
-                  >
-                    <div className="heatmap-tile-header">
-                      <span className="heatmap-subj">
-                        {tile.subject}
-                      </span>
-
-                      <span
-                        className="heatmap-score"
-                        style={{ color }}
-                      >
-                        {score.toFixed(0)}%
-                      </span>
+            ) : (
+              <div className="heatmap-grid">
+                {filteredHeatmap.map((tile) => {
+                  const score = toPercent(tile.score);
+                  const color = tile.color || colorFromScore(score);
+                  return (
+                    <div
+                      key={`${tile.subject}-${tile.topic}`}
+                      className="heatmap-tile"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setActiveTopicModal(tile)}
+                      onKeyDown={onKeyActivate(() => setActiveTopicModal(tile))}
+                    >
+                      <div className="heatmap-tile-header">
+                        <span className="heatmap-subj">{tile.subject}</span>
+                        <span className="heatmap-score" style={{ color }}>
+                          {score}%
+                        </span>
+                      </div>
+                      <div className="heatmap-topic">{tile.topic}</div>
+                      <div className="heatmap-bar-bg">
+                        <div
+                          className="heatmap-bar-fill"
+                          style={{ width: `${score}%`, backgroundColor: color }}
+                        />
+                      </div>
                     </div>
-
-                    <div className="heatmap-topic">
-                      {tile.topic}
-                    </div>
-
-                    <div className="heatmap-bar-bg">
-                      <div
-                        className="heatmap-bar-fill"
-                        style={{
-                          width: `${score}%`,
-                          backgroundColor: color,
-                        }}
-                      />
-                    </div>
-
-                    <div className="heatmap-status">
-                      {statusFromScore(score)}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Legend */}
-
-          <div className="heatmap-legend">
-            <span>
-              <i className="legend-dot teal-dot" />
-              Mastered
-            </span>
-
-            <span>
-              <i className="legend-dot blue-dot" />
-              Proficient
-            </span>
-
-            <span>
-              <i className="legend-dot orange-dot" />
-              Developing
-            </span>
-
-            <span>
-              <i className="legend-dot red-dot" />
-              Needs Attention
-            </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1255,56 +932,40 @@ export default function ParentsOverview() {
                           </thead>
 
                           <tbody>
-                            {subject.topics?.map(
-                              (topic) => {
-                                const percentage =
-                                  toPercent(topic.percentage);
-
-                                return (
-                                  <tr key={topic.topic}>
-                                    <td className="topic-table-name">
-                                      {topic.topic}
-                                    </td>
-
-                                    <td>
-                                      <div className="table-score">
-                                        <span>
-                                          {percentage.toFixed(0)}%
-                                        </span>
-
-                                        <div className="heatmap-bar-bg table-progress">
-                                          <div
-                                            className="heatmap-bar-fill"
-                                            style={{
-                                              width: `${percentage}%`,
-                                              backgroundColor:
-                                                colorFromScore(
-                                                  percentage
-                                                ),
-                                            }}
-                                          />
-                                        </div>
+                            {subj.topics?.map((topItem) => {
+                              const pct = toPercent(topItem.percentage);
+                              return (
+                                <tr key={topItem.topic}>
+                                  <td className="fw-semibold text-light">{topItem.topic}</td>
+                                  <td>
+                                    <div className="d-flex align-items-center gap-2">
+                                      <span className="font-mono fw-bold">{pct}%</span>
+                                      <div className="heatmap-bar-bg" style={{ width: "60px" }}>
+                                        <div
+                                          className="heatmap-bar-fill"
+                                          style={{
+                                            width: `${pct}%`,
+                                            backgroundColor: topItem.color || colorFromScore(pct),
+                                          }}
+                                        />
                                       </div>
-                                    </td>
-
-                                    <td>
-                                      {topic.correct_answers} /{" "}
-                                      {topic.total_questions}
-                                    </td>
-
-                                    <td>
-                                      <span
-                                        className={`pill-badge ${getStatusBadgeClass(
-                                          topic.status
-                                        )}`}
-                                      >
-                                        {topic.status}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                );
-                              }
-                            )}
+                                    </div>
+                                  </td>
+                                  <td className="text-muted font-mono">
+                                    {topItem.correct_answers} / {topItem.total_questions}
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`pill-badge ${getStatusBadgeClass(
+                                        topItem.status
+                                      )}`}
+                                    >
+                                      {topItem.status}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -1417,11 +1078,10 @@ export default function ParentsOverview() {
                     </p>
                   </div>
                 )}
-
-                {struggles.map((item, index) => (
+                {struggles.map((st) => (
                   <div
-                    key={`${item.subject}-${item.topic}-${index}`}
-                    className="struggle-row"
+                    key={`${st.subject}-${st.topic}`}
+                    className="struggle-row p-3 mb-2 rounded-3 bg-dark d-flex align-items-center justify-content-between"
                   >
                     <div className="struggle-icon">
                       <AlertTriangle size={17} />
@@ -1605,68 +1265,14 @@ const STYLES = `
   padding: 26px 20px 50px;
   box-sizing: border-box;
 }
+.po-container { max-width: 1240px; margin: 0 auto; }
 
-.po-root * {
-  box-sizing: border-box;
-}
-
-.po-container {
-  max-width: 1240px;
-  margin: 0 auto;
-}
-
-.po-root .text-teal {
-  color: #5EEAD4 !important;
-}
-
-.po-root .text-orange {
-  color: #FDBA74 !important;
-}
-
-.po-root .po-muted {
-  color: #94A3B8 !important;
-}
-
-.po-root .font-mono {
-  font-family: 'JetBrains Mono', monospace;
-}
-
-/* LOADING */
-
-.po-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-
-.po-loading h4 {
-  color: #F8FAFC;
-  font-weight: 700;
-}
-
-.po-loading p {
-  color: #94A3B8;
-  font-size: 14px;
-}
-
-.po-spinner {
-  width: 45px;
-  height: 45px;
-  color: #14B8A6;
-  border-width: 3px;
-}
-
-.po-empty-card {
-  width: 100%;
-  max-width: 560px;
-}
-
-.po-primary-icon {
-  color: #5EEAD4;
-}
-
-/* HEADER */
+/* Utility classes (the original used Tailwind names that Bootstrap doesn't provide) */
+.text-emerald-400 { color: #34D399 !important; }
+.text-blue-400 { color: #60A5FA !important; }
+.text-amber-400 { color: #FBBF24 !important; }
+.text-red-400 { color: #F87171 !important; }
+.font-mono { font-family: 'JetBrains Mono', monospace; }
 
 .guardian-portal-bar {
   background: linear-gradient(135deg, #1E293B, #102A35);

@@ -1,8 +1,9 @@
+import { useContext, useState } from "react";
+import { NODE_API_URL } from "../config";
+import { AuthContext } from "../context/AuthContext";
+import { authFetch } from "../utils/authFetch";
 
-import { useState } from "react";
-
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const API_BASE_URL = `${NODE_API_URL}/api`;
 
 const loadRazorpayScript = () =>
   new Promise((resolve) => {
@@ -21,6 +22,7 @@ const loadRazorpayScript = () =>
   });
 
 function Payment() {
+  const { user, updateUser } = useContext(AuthContext);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [messageType, setMessageType] = useState("info");
@@ -30,34 +32,50 @@ function Payment() {
     setMessageType(type);
   };
 
+  const isPro = Boolean(user?.is_pro);
+
   const handlePayment = async () => {
+    if (isPro) {
+      showMessage("Your Pro membership is already active.", "success");
+      return;
+    }
+
+    let keepLoadingForModal = false;
+
     try {
       setLoading(true);
       setMessage("");
 
-      // Get logged-in student
-      const storedUser = localStorage.getItem("user");
+      const activeUser =
+        user ||
+        (() => {
+          try {
+            return JSON.parse(localStorage.getItem("user") || "null");
+          } catch {
+            return null;
+          }
+        })();
 
-      if (!storedUser) {
+      if (!activeUser) {
         showMessage("Please login first.", "warning");
         return;
       }
 
-      const user = JSON.parse(storedUser);
-
       const studentId =
-        user.student_id ||
-        user.studentId ||
-        user.id ||
-        user.user?.student_id;
+        activeUser.student_id ||
+        activeUser.studentId ||
+        activeUser.id ||
+        activeUser.user?.student_id;
 
       if (!studentId) {
-        console.error("User data:", user);
-        showMessage("Student ID not found. Please login again.", "warning");
+        console.error("User data:", activeUser);
+        showMessage(
+          "Student ID not found. Please login again.",
+          "warning"
+        );
         return;
       }
 
-      // Load Razorpay Checkout
       const razorpayLoaded = await loadRazorpayScript();
 
       if (!razorpayLoaded) {
@@ -65,8 +83,7 @@ function Payment() {
         return;
       }
 
-      // Create order from Node backend
-      const response = await fetch(
+      const response = await authFetch(
         `${API_BASE_URL}/payment/create-order`,
         {
           method: "POST",
@@ -87,7 +104,40 @@ function Payment() {
         );
       }
 
-      // Razorpay Checkout options
+      if (orderData.mockMode) {
+        const verifyResponse = await authFetch(
+          `${API_BASE_URL}/payment/verify`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              razorpay_order_id: orderData.orderId,
+              razorpay_payment_id: `pay_test_${Date.now()}`,
+              razorpay_signature: "mock_signature_dev",
+            }),
+          }
+        );
+
+        const verifyData = await verifyResponse.json();
+        if (verifyResponse.ok && verifyData.success) {
+          if (typeof updateUser === "function") {
+            updateUser({ is_pro: true });
+          }
+          showMessage(
+            "Payment successful and Pro Plan activated! 🎉 (Test Mode)",
+            "success"
+          );
+        } else {
+          showMessage(
+            verifyData.message || "Payment verification failed.",
+            "danger"
+          );
+        }
+        return;
+      }
+
       const options = {
         key: orderData.keyId,
         amount: orderData.amount,
@@ -98,7 +148,7 @@ function Payment() {
 
         handler: async function (paymentResponse) {
           try {
-            const verifyResponse = await fetch(
+            const verifyResponse = await authFetch(
               `${API_BASE_URL}/payment/verify`,
               {
                 method: "POST",
@@ -112,8 +162,11 @@ function Payment() {
             const verifyData = await verifyResponse.json();
 
             if (verifyResponse.ok && verifyData.success) {
+              if (typeof updateUser === "function") {
+                updateUser({ is_pro: true });
+              }
               showMessage(
-                "Payment successful and verified! 🎉",
+                "Payment successful and verified! Pro Plan activated! 🎉",
                 "success"
               );
             } else {
@@ -125,11 +178,14 @@ function Payment() {
           } catch (error) {
             console.error("Verification error:", error);
             showMessage("Payment verification failed.", "danger");
+          } finally {
+            setLoading(false);
           }
         },
 
         modal: {
           ondismiss: function () {
+            setLoading(false);
             showMessage("Payment window closed.", "warning");
           },
         },
@@ -143,19 +199,22 @@ function Payment() {
 
       razorpay.on("payment.failed", function (response) {
         console.error("Payment failed:", response.error);
-
+        setLoading(false);
         showMessage(
           response.error?.description || "Payment failed.",
           "danger"
         );
       });
 
+      keepLoadingForModal = true;
       razorpay.open();
     } catch (error) {
       console.error("Payment error:", error);
       showMessage(error.message || "Something went wrong.", "danger");
     } finally {
-      setLoading(false);
+      if (!keepLoadingForModal) {
+        setLoading(false);
+      }
     }
   };
 
@@ -343,19 +402,20 @@ function Payment() {
       <div className="payment-page">
         <div className="payment-card">
           <div className="payment-card-body">
-
             <div className="payment-icon">🚀</div>
 
-            <h2 className="payment-title">
-              AI Digital Twin Pro
-            </h2>
+            <div className="d-flex justify-content-center align-items-center gap-2 mb-2 flex-wrap">
+              <h2 className="payment-title mb-0">AI Digital Twin Pro</h2>
+              {isPro && <span className="badge bg-success px-3 py-1">Active</span>}
+            </div>
 
             <p className="payment-description">
-              Unlock premium features and take your personalized
-              learning experience to the next level.
+              {isPro
+                ? "Your Pro membership is active — unlimited quizzes, AI Viva examiner, and personalized revision enabled."
+                : "Unlock premium features and take your personalized learning experience to the next level."}
             </p>
 
-            <div className="payment-price">₹499</div>
+            <div className="payment-price">{isPro ? "Unlocked" : "₹499"}</div>
             <div className="payment-period">Pro Plan</div>
 
             <div className="payment-divider" />
@@ -385,9 +445,9 @@ function Payment() {
             <button
               className="payment-button"
               onClick={handlePayment}
-              disabled={loading}
+              disabled={loading || isPro}
             >
-              {loading ? "Processing..." : "Pay ₹499"}
+              {isPro ? "Pro Plan Active" : loading ? "Processing..." : "Pay ₹499"}
             </button>
 
             <p className="payment-secure">
@@ -399,7 +459,6 @@ function Payment() {
                 {message}
               </div>
             )}
-
           </div>
         </div>
       </div>

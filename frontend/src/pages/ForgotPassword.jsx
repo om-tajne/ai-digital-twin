@@ -17,16 +17,13 @@ const ForgotPassword = () => {
     setLoading(true);
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/v1/forgot-password`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ email }),
-        }
-      );
+      const response = await fetch(`${API_URL}/api/v1/forgot-password`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email }),
+      });
 
       const data = await response.json();
 
@@ -117,32 +114,20 @@ const ForgotPassword = () => {
 
       <div className="forgot-page d-flex justify-content-center align-items-center">
         <div className="forgot-card">
-          <h2 className="text-center mb-2">
-            Forgot Password?
-          </h2>
+          <h2 className="text-center mb-2">Forgot Password?</h2>
 
           <p className="text-center mb-4">
-            Enter your registered email address. We'll send you a
-            password reset link.
+            Enter your registered email address. We&apos;ll send you a password
+            reset link.
           </p>
 
-          {message && (
-            <div className="alert alert-success">
-              {message}
-            </div>
-          )}
+          {message && <div className="alert alert-success">{message}</div>}
 
-          {error && (
-            <div className="alert alert-danger">
-              {error}
-            </div>
-          )}
+          {error && <div className="alert alert-danger">{error}</div>}
 
           <form onSubmit={handleSubmit}>
             <div className="mb-4">
-              <label className="form-label">
-                Email Address
-              </label>
+              <label className="form-label">Email Address</label>
 
               <input
                 type="email"

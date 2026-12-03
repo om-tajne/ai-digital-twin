@@ -23,7 +23,6 @@ const Header = () => {
       <div className="container-fluid px-4 px-lg-5">
         <div className="header-content">
 
-          {/* Logo */}
           <Link to="/" className="header-logo">
             <span className="logo-icon">
               <i className="bi bi-cpu"></i>
@@ -31,7 +30,6 @@ const Header = () => {
             <h3>AI Digital Twin</h3>
           </Link>
 
-          {/* Navigation */}
           <nav className="header-navigation">
             {navLinks.map((item) => (
               <NavLink
@@ -48,7 +46,6 @@ const Header = () => {
             ))}
           </nav>
 
-          {/* Search */}
           <form
             className="header-search"
             onSubmit={(e) => e.preventDefault()}
@@ -62,7 +59,6 @@ const Header = () => {
             />
           </form>
 
-          {/* Authentication */}
           {!user ? (
             <div className="header-auth">
               <Link to="/login" className="btn login-btn">
@@ -75,20 +71,16 @@ const Header = () => {
             </div>
           ) : (
             <div className="header-user">
-
-              {/* Avatar */}
               <div className="user-avatar">
                 {user.full_name
                   ? user.full_name.charAt(0).toUpperCase()
                   : "U"}
               </div>
 
-              {/* Name */}
               <span className="user-name">
                 {user.full_name || "User"}
               </span>
 
-              {/* Logout */}
               <button
                 type="button"
                 className="btn logout-btn"
@@ -97,7 +89,6 @@ const Header = () => {
                 <i className="bi bi-box-arrow-right me-1"></i>
                 Logout
               </button>
-
             </div>
           )}
 

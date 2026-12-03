@@ -1,4 +1,3 @@
-
 import { useState, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
@@ -13,6 +12,12 @@ const LoginForm = () => {
   });
 
   const [loading, setLoading] = useState(false);
+  const [demoHint, setDemoHint] = useState("");
+
+  const fillDemoAccount = (email, label) => {
+    setUser({ email, password: "Demo@1234" });
+    setDemoHint(`Filled ${label} (${email}) — click Login`);
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -143,6 +148,14 @@ const LoginForm = () => {
             color: #CBD5E1;
           }
 
+          .demo-box {
+            border-color: rgba(148, 163, 184, 0.2) !important;
+          }
+
+          .demo-hint {
+            color: #5EEAD4;
+          }
+
           @media (max-width: 480px) {
             .login-card {
               padding: 25px 20px !important;
@@ -163,7 +176,6 @@ const LoginForm = () => {
 
       <div className="login-page d-flex justify-content-center align-items-center">
         <div className="login-card">
-
           <h3 className="text-center fw-bold mb-2 login-title">
             Welcome Back
           </h3>
@@ -173,12 +185,9 @@ const LoginForm = () => {
           </p>
 
           <form onSubmit={handleSubmit}>
-
             {/* Email */}
             <div className="mb-3">
-              <label className="form-label">
-                Email
-              </label>
+              <label className="form-label">Email</label>
 
               <input
                 type="email"
@@ -194,9 +203,7 @@ const LoginForm = () => {
 
             {/* Password */}
             <div className="mb-4">
-              <label className="form-label">
-                Password
-              </label>
+              <label className="form-label">Password</label>
 
               <input
                 type="password"
@@ -219,9 +226,46 @@ const LoginForm = () => {
               {loading ? "Authenticating..." : "Login"}
             </button>
 
+            {/* Quick Demo Credentials */}
+            <div className="mt-3 pt-3 border-top demo-box">
+              <div className="text-center login-subtitle small mb-2">
+                Quick Demo Credentials
+              </div>
+              <div className="d-flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-outline-info btn-sm flex-fill"
+                  onClick={() =>
+                    fillDemoAccount(
+                      "demo@aidigitaltwin.com",
+                      "Demo Student (Pro)"
+                    )
+                  }
+                >
+                  Demo Student (Pro)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm flex-fill"
+                  onClick={() =>
+                    fillDemoAccount(
+                      "demo.free@aidigitaltwin.com",
+                      "Demo Student (Free)"
+                    )
+                  }
+                >
+                  Demo Student (Free)
+                </button>
+              </div>
+              {demoHint && (
+                <div className="text-center demo-hint small mt-2">
+                  {demoHint}
+                </div>
+              )}
+            </div>
+
             {/* Links */}
             <div className="text-center mt-4">
-
               <p className="mb-3">
                 <Link
                   to="/forgotpassword"
@@ -232,7 +276,7 @@ const LoginForm = () => {
               </p>
 
               <p className="mb-0 login-footer-text">
-                Don't have an account?{" "}
+                Don&apos;t have an account?{" "}
                 <Link
                   to="/signup"
                   className="text-decoration-none fw-semibold login-link"
@@ -240,7 +284,6 @@ const LoginForm = () => {
                   Sign Up
                 </Link>
               </p>
-
             </div>
           </form>
         </div>

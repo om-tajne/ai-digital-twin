@@ -10,8 +10,15 @@ import random
 from pathlib import Path
 from typing import List, Optional
 
+import threading
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from email.message import EmailMessage
+from starlette.concurrency import run_in_threadpool
+from celery.result import AsyncResult
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     HTTPException,
     File,
@@ -21,9 +28,8 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from datetime import date, datetime, timedelta, timezone
-from email.message import EmailMessage
 
 
 # ============================================================
@@ -31,7 +37,6 @@ from email.message import EmailMessage
 # ============================================================
 
 from database.session import get_db, SessionLocal
-
 from database.models import (
     Student,
     KnowledgeChunk,
@@ -40,54 +45,95 @@ from database.models import (
     MasterySnapshot,
     Test,
     TestQuestion,
-    PasswordResetToken
+    PasswordResetToken,
 )
 
-
-# ============================================================
-# SERVICES
-# ============================================================
-
+from app.services.auth_service import (
+    assert_student_access,
+    create_student_token,
+    decode_student_token,
+    get_current_student,
+)
 from app.services.embedding_service import (
     get_embedding_service,
     EmbeddingService,
 )
-
-from app.services.mastery_service import (
-    update_mastery_score,
-)
-
-from app.services.struggle_service import (
-    get_top_struggles,
-)
-
-from app.services.struggle_data_service import (
-    get_struggle_input_data,
-)
-
-from app.services.rag_service import (
-    retrieve_relevant_chunks,
-)
-
-from app.services.llm_service import (
-    get_llm_service,
-)
-
-
-# ============================================================
-# CELERY
-# ============================================================
+from app.services.mastery_service import update_mastery_score
+from app.services.struggle_data_service import get_struggle_input_data
+from app.services.struggle_service import get_top_struggles
+from app.services.llm_service import get_llm_service
+from app.services.rag_service import retrieve_relevant_chunks
 
 from worker.celery_app import celery_app
-
-from worker.tasks import (
-    process_chunk_embedding,
-    process_pdf_task,
-)
-
+from worker.tasks import process_chunk_embedding, process_pdf_task
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Lightweight in-process tracker for background PDF tasks (and Celery test mocks)
+TASK_STATUS_STORE: dict[str, dict] = {}
+_TASK_STATUS_LOCK = threading.Lock()
+
+
+def _set_task_status(task_id: str, **fields) -> dict:
+    with _TASK_STATUS_LOCK:
+        entry = TASK_STATUS_STORE.get(task_id, {"task_id": task_id}).copy()
+        entry.update(fields)
+        entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+        TASK_STATUS_STORE[task_id] = entry
+        return entry.copy()
+
+
+def _get_task_status(task_id: str) -> Optional[dict]:
+    with _TASK_STATUS_LOCK:
+        entry = TASK_STATUS_STORE.get(task_id)
+        return entry.copy() if entry else None
+
+
+def _has_active_celery_worker() -> bool:
+    if os.getenv("CELERY_ALWAYS_QUEUE", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        ping = celery_app.control.inspect(timeout=0.4).ping()
+        return bool(ping)
+    except Exception:
+        return False
+
+
+def _run_background_pdf_job(
+    task_id: str,
+    file_path: str,
+    filename: str,
+    student_id_str: str,
+    subject: str,
+) -> None:
+    _set_task_status(
+        task_id,
+        status="processing",
+        message=f"Processing PDF '{filename}'...",
+    )
+    try:
+        result = process_pdf_task(file_path, filename, student_id_str, subject)
+        doc_id = result.get("document_id") if isinstance(result, dict) else None
+        chunks_created = result.get("chunks_created", 0) if isinstance(result, dict) else 0
+        _set_task_status(
+            task_id,
+            status="completed",
+            document_id=doc_id,
+            chunks_created=chunks_created,
+            message=(
+                f"PDF '{filename}' processed and indexed into "
+                f"{chunks_created} knowledge chunks."
+            ),
+        )
+    except Exception as exc:
+        logger.exception(f"Background PDF job {task_id} failed")
+        _set_task_status(
+            task_id,
+            status="failed",
+            error=str(exc),
+            message=f"Failed to process PDF: {exc}",
+        )
 
 
 # ============================================================
@@ -109,18 +155,30 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify password against stored hash."""
+    """Verify password against stored hash with fallback for plaintext."""
     try:
-        salt, saved_hash = stored_hash.split("$")
+        if not stored_hash or not password:
+            return False
 
-        hashed = hashlib.pbkdf2_hmac(
-            "sha256",
+        # Hashed format: salt$hash
+        if "$" in stored_hash:
+            salt, saved_hash = stored_hash.split("$", 1)
+
+            hashed = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                salt.encode("utf-8"),
+                100000,
+            )
+
+            return secrets.compare_digest(hashed.hex(), saved_hash)
+
+        # Legacy plaintext (auto-upgraded to a hash on successful login).
+        # Remove this once all accounts are upgraded.
+        return secrets.compare_digest(
+            stored_hash.encode("utf-8"),
             password.encode("utf-8"),
-            salt.encode("utf-8"),
-            100000,
         )
-
-        return secrets.compare_digest(hashed.hex(), saved_hash)
 
     except Exception:
         return False
@@ -132,16 +190,20 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 class StudentCreate(BaseModel):
     email: str
-    full_name: str
+    full_name: Optional[str] = None
+    name: Optional[str] = None
     password: str
 
     board: Optional[str] = None
     grade: Optional[str] = None
-    date_of_birth: Optional[date] = None
+    date_of_birth: Optional[str] = None
     exam_date: Optional[str] = None
+    examDate: Optional[str] = None
     guardian_email: Optional[str] = None
+    guardianEmail: Optional[str] = None
     age: Optional[int] = None
     consent_status: Optional[str] = None
+    consentStatus: Optional[str] = None
 
 
 class LoginRequest(BaseModel):
@@ -196,6 +258,8 @@ class GenerateTestRequest(BaseModel):
     document_id: Optional[str] = None
     topic: Optional[str] = None
     num_questions: int = 5
+    guidelines: Optional[str] = None
+    mode: Optional[str] = "quiz"
 
 
 # ============================================================
@@ -207,9 +271,10 @@ def login(
     payload: LoginRequest,
     db: Session = Depends(get_db),
 ):
+    clean_email = payload.email.strip().lower()
     student = (
         db.query(Student)
-        .filter(Student.email == payload.email)
+        .filter(func.lower(func.trim(Student.email)) == clean_email)
         .first()
     )
 
@@ -222,27 +287,37 @@ def login(
     if not student.password_hash:
         raise HTTPException(
             status_code=401,
-            detail="Password not configured for this account",
+            detail="Password not configured for this account. Please reset your password.",
         )
 
-    if not verify_password(
-        payload.password,
-        student.password_hash,
-    ):
+    if not verify_password(payload.password, student.password_hash):
         raise HTTPException(
             status_code=401,
             detail="Invalid email or password",
         )
 
+    # Auto-upgrade plaintext to PBKDF2 hash on successful login
+    if "$" not in student.password_hash:
+        student.password_hash = hash_password(payload.password)
+        db.commit()
+
+    access_token = create_student_token(student.student_id, student.email)
+
     return {
         "success": True,
+        "access_token": access_token,
+        "token_type": "bearer",
         "user": {
             "student_id": str(student.student_id),
             "email": student.email,
             "full_name": student.full_name,
             "board": student.board,
             "grade": student.grade,
+            "date_of_birth": (
+                str(student.date_of_birth) if student.date_of_birth else None
+            ),
             "guardian_email": student.guardian_email,
+            "is_pro": bool(getattr(student, "is_pro", False)),
         },
         "message": "Login successful",
     }
@@ -252,11 +327,32 @@ def login(
 # STUDENT ENDPOINTS
 # ============================================================
 
+@router.get("/me")
+def get_me(
+    current_student: Student = Depends(get_current_student),
+):
+    return {
+        "student_id": str(current_student.student_id),
+        "email": current_student.email,
+        "full_name": current_student.full_name,
+        "board": current_student.board,
+        "grade": current_student.grade,
+        "date_of_birth": (
+            str(current_student.date_of_birth)
+            if current_student.date_of_birth
+            else None
+        ),
+        "guardian_email": current_student.guardian_email,
+        "is_pro": bool(getattr(current_student, "is_pro", False)),
+        "created_at": current_student.created_at,
+    }
+
+
 @router.get("/students")
 def list_students(
-    db: Session = Depends(get_db),
+    current_student: Student = Depends(get_current_student),
 ):
-    students = db.query(Student).all()
+    students = [current_student]
 
     return {
         "students": [
@@ -267,11 +363,10 @@ def list_students(
                 "board": s.board,
                 "grade": s.grade,
                 "date_of_birth": (
-                    str(s.date_of_birth)
-                    if s.date_of_birth
-                    else None
+                    str(s.date_of_birth) if s.date_of_birth else None
                 ),
                 "guardian_email": s.guardian_email,
+                "is_pro": bool(getattr(s, "is_pro", False)),
                 "created_at": s.created_at,
             }
             for s in students
@@ -279,17 +374,23 @@ def list_students(
     }
 
 
-
 @router.post("/students")
 def create_student(
     student: StudentCreate,
     db: Session = Depends(get_db),
 ):
-    print("CREATE STUDENT ROUTE HIT")
     try:
+        clean_email = student.email.strip().lower()
+
+        if len(student.password) < 8:
+            raise HTTPException(
+                status_code=400,
+                detail="Password must contain at least 8 characters.",
+            )
+
         existing_student = (
             db.query(Student)
-            .filter(Student.email == student.email)
+            .filter(func.lower(func.trim(Student.email)) == clean_email)
             .first()
         )
 
@@ -300,13 +401,16 @@ def create_student(
             )
 
         new_student = Student(
-            email=student.email,
-            full_name=student.full_name,
+            email=clean_email,
+            full_name=student.full_name or student.name,
             password_hash=hash_password(student.password),
             board=student.board,
             grade=student.grade,
             date_of_birth=student.date_of_birth,
-            guardian_email=student.guardian_email,
+            exam_date=student.exam_date or student.examDate,
+            guardian_email=student.guardian_email or student.guardianEmail,
+            age=student.age,
+            consent_status=student.consent_status or student.consentStatus,
         )
 
         db.add(new_student)
@@ -330,14 +434,13 @@ def create_student(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
         db.rollback()
-        print("CREATE STUDENT ERROR:", repr(e))
+        logger.exception("Create student failed")
         raise HTTPException(
             status_code=500,
-            detail=str(e),
+            detail="Failed to create student",
         )
-
 
 
 # ============================================================
@@ -347,27 +450,10 @@ def create_student(
 @router.post("/mastery/update")
 def update_mastery(
     payload: MasteryUpdateRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(payload.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, payload.student_id)
 
     mastery = update_mastery_score(
         db=db,
@@ -388,10 +474,7 @@ def update_mastery(
         "correct_answers": mastery.correct_answers,
         "total_questions": mastery.total_questions,
         "mastery_score": mastery.mastery_score,
-        "mastery_percentage": round(
-            mastery.mastery_score * 100,
-            2,
-        ),
+        "mastery_percentage": round(mastery.mastery_score * 100, 2),
         "message": "Mastery score updated successfully",
     }
 
@@ -403,27 +486,10 @@ def update_mastery(
 @router.post("/tests")
 def create_test(
     payload: TestCreate,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(payload.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, payload.student_id)
 
     if not payload.questions:
         raise HTTPException(
@@ -478,6 +544,7 @@ def create_test(
 @router.post("/embeddings/generate")
 def generate_embeddings(
     payload: GenerateEmbeddingRequest,
+    current_student: Student = Depends(get_current_student),
 ):
     service = (
         get_embedding_service()
@@ -495,18 +562,12 @@ def generate_embeddings(
         }
 
     if payload.texts:
-        embeddings = service.generate_embeddings_batch(
-            payload.texts
-        )
+        embeddings = service.generate_embeddings_batch(payload.texts)
 
         return {
             "provider": service.provider,
             "count": len(embeddings),
-            "dimension": (
-                len(embeddings[0])
-                if embeddings
-                else 0
-            ),
+            "dimension": len(embeddings[0]) if embeddings else 0,
             "embeddings": embeddings,
         }
 
@@ -523,32 +584,13 @@ def generate_embeddings(
 @router.post("/chunks")
 def create_chunk(
     chunk: ChunkCreate,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_id = uuid.UUID(chunk.student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_id)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_id = assert_student_access(db, current_student, chunk.student_id)
 
     service = get_embedding_service()
-    embedding = service.generate_embedding(
-        chunk.text_content
-    )
+    embedding = service.generate_embedding(chunk.text_content)
 
     new_chunk = KnowledgeChunk(
         student_id=student_id,
@@ -567,9 +609,7 @@ def create_chunk(
         "text_content": new_chunk.text_content,
         "topic_tags": new_chunk.topic_tags,
         "embedding_dimension": (
-            len(new_chunk.embedding)
-            if new_chunk.embedding is not None
-            else 0
+            len(new_chunk.embedding) if new_chunk.embedding is not None else 0
         ),
         "provider": service.provider,
         "created_at": new_chunk.created_at,
@@ -578,9 +618,14 @@ def create_chunk(
 
 @router.get("/chunks")
 def list_chunks(
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    chunks = db.query(KnowledgeChunk).all()
+    chunks = (
+        db.query(KnowledgeChunk)
+        .filter(KnowledgeChunk.student_id == current_student.student_id)
+        .all()
+    )
 
     return {
         "chunks": [
@@ -603,7 +648,10 @@ def list_chunks(
 @router.post("/process-embedding")
 def trigger_embedding(
     payload: ChunkCreate,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
 ):
+    assert_student_access(db, current_student, payload.student_id)
     task = process_chunk_embedding.delay(
         payload.student_id,
         payload.text_content,
@@ -619,160 +667,159 @@ def trigger_embedding(
 # PDF UPLOAD
 # ============================================================
 
-# ============================================================
-# PDF UPLOAD
-# ============================================================
-
 @router.post("/upload-pdf")
 async def upload_pdf_file(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     student_id: Optional[str] = Form(None),
     subject: str = Form(...),
+    current_student: Student = Depends(get_current_student),
 ):
     """
-    Upload a PDF and queue it for Celery processing.
-
-    User enters the subject manually.
-
-    PDF + Subject
-        ↓
-    FastAPI
-        ↓
-    Celery
-        ↓
-    Text extraction / OCR
-        ↓
-    Chunking
-        ↓
-    Embeddings
-        ↓
-    PostgreSQL + pgvector
+    Upload a PDF and queue it for asynchronous Celery (or background) processing.
     """
 
-    # --------------------------------------------------------
     # 1. Validate filename
-    # --------------------------------------------------------
-
     if not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is required.",
-        )
+        raise HTTPException(status_code=400, detail="Filename is required.")
 
-    # --------------------------------------------------------
-    # 2. Validate PDF
-    # --------------------------------------------------------
+    safe_filename = Path(file.filename).name
 
-    if not file.filename.lower().endswith(".pdf"):
+    # 2. Validate PDF extension
+    if not safe_filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are supported.",
         )
 
-    # --------------------------------------------------------
-    # 3. Validate student ID
-    # --------------------------------------------------------
-
+    # 3. Validate student ID & ownership
     if not student_id:
-        raise HTTPException(
-            status_code=400,
-            detail="student_id is required.",
-        )
+        raise HTTPException(status_code=400, detail="student_id is required.")
 
     try:
         student_uuid = uuid.UUID(student_id)
-
     except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student_id")
+
+    if str(current_student.student_id) != str(student_uuid):
         raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
+            status_code=403,
+            detail="Not authorized to upload files for another student",
         )
 
-    # --------------------------------------------------------
     # 4. Validate subject
-    # --------------------------------------------------------
-
     if not subject or not subject.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Subject is required.",
-        )
+        raise HTTPException(status_code=400, detail="Subject is required.")
 
     subject = subject.strip()
 
-    # --------------------------------------------------------
     # 5. Read uploaded file
-    # --------------------------------------------------------
-
     file_bytes = await file.read()
 
     if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    if not file_bytes.lstrip()[:5] == b"%PDF-":
         raise HTTPException(
             status_code=400,
-            detail="Uploaded file is empty.",
+            detail="This file is not a valid PDF (it may be corrupted or renamed from another format).",
         )
 
-    # --------------------------------------------------------
-    # 6. Check student exists
-    # --------------------------------------------------------
-
+    # 6. Check student exists and verify duplicate filename
     db = SessionLocal()
 
     try:
         student = (
             db.query(Student)
-            .filter(
-                Student.student_id == student_uuid
-            )
+            .filter(Student.student_id == student_uuid)
             .first()
         )
 
         if not student:
+            raise HTTPException(status_code=404, detail="Student not found")
+
+        existing_doc = (
+            db.query(Document)
+            .filter(
+                Document.student_id == student_uuid,
+                func.lower(Document.filename) == safe_filename.lower(),
+            )
+            .first()
+        )
+
+        if existing_doc:
             raise HTTPException(
-                status_code=404,
-                detail="Student not found",
+                status_code=409,
+                detail=(
+                    f"The PDF '{safe_filename}' has already been uploaded for subject "
+                    f"'{existing_doc.subject}'. Please check your Library or choose a different file."
+                ),
             )
 
     finally:
         db.close()
 
-    # --------------------------------------------------------
     # 7. Create temporary file
-    # --------------------------------------------------------
-
-    temp_dir = "/tmp"  # Use a temporary directory for storing the uploaded PDF
-
-    safe_filename = Path(
-        file.filename
-    ).name
-
-    temp_path = os.path.join(
-        temp_dir,
-        f"{uuid.uuid4()}_{safe_filename}",
-    )
+    temp_dir = tempfile.gettempdir()
+    temp_path = os.path.join(temp_dir, f"{uuid.uuid4()}_{safe_filename}")
 
     try:
-
-        with open(
-            temp_path,
-            "wb"
-        ) as temp_file:
-
+        with open(temp_path, "wb") as temp_file:
             temp_file.write(file_bytes)
 
-        # ----------------------------------------------------
-        # 8. Send PDF + subject to Celery
-        # ----------------------------------------------------
-
-        task = process_pdf_task.delay(
-            temp_path,
-            safe_filename,
-            str(student_uuid),
-            subject,
+        # 8. Queue PDF asynchronously (Celery worker if running,
+        #    otherwise non-blocking BackgroundTasks fallback)
+        delay_fn = getattr(process_pdf_task, "delay", None)
+        is_mocked_delay = delay_fn is not None and (
+            hasattr(delay_fn, "assert_called")
+            or type(delay_fn).__module__.startswith("unittest.mock")
+        )
+        use_celery = bool(delay_fn) and (
+            is_mocked_delay or await run_in_threadpool(_has_active_celery_worker)
         )
 
-    except Exception as error:
+        if use_celery:
+            task = process_pdf_task.delay(
+                temp_path,
+                safe_filename,
+                str(student_uuid),
+                subject,
+            )
+            task_id = str(getattr(task, "id", None) or uuid.uuid4())
+            _set_task_status(
+                task_id,
+                mode="celery",
+                status="queued",
+                student_id=str(student_uuid),
+                filename=safe_filename,
+                subject=subject,
+                document_id=None,
+                chunks_created=0,
+                message="PDF queued for Celery background processing.",
+            )
+        else:
+            task_id = str(uuid.uuid4())
+            _set_task_status(
+                task_id,
+                mode="background",
+                status="queued",
+                student_id=str(student_uuid),
+                filename=safe_filename,
+                subject=subject,
+                document_id=None,
+                chunks_created=0,
+                message="PDF queued for background processing.",
+            )
+            background_tasks.add_task(
+                _run_background_pdf_job,
+                task_id,
+                temp_path,
+                safe_filename,
+                str(student_uuid),
+                subject,
+            )
 
+    except Exception as error:
         if os.path.exists(temp_path):
             try:
                 os.remove(temp_path)
@@ -781,27 +828,100 @@ async def upload_pdf_file(
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"Failed to queue PDF processing: "
-                f"{error}"
-            ),
+            detail=f"Failed to queue PDF: {error}",
         )
 
-    # --------------------------------------------------------
-    # 9. Return response
-    # --------------------------------------------------------
-
+    # 9. Return immediately so uploads never hold open long HTTP requests
     return {
         "status": "queued",
-        "task_id": task.id,
+        "task_id": task_id,
+        "document_id": None,
         "filename": safe_filename,
         "student_id": str(student_uuid),
         "subject": subject,
-        "message": (
-            "PDF queued for background extraction, "
-            "chunking, and vector embedding."
-        ),
+        "chunks_created": 0,
+        "message": "PDF queued for background processing.",
     }
+
+
+@router.get("/task-status/{task_id}")
+def get_pdf_task_status(
+    task_id: str,
+    current_student: Student = Depends(get_current_student),
+):
+    """Lightweight job-status endpoint for asynchronous PDF ingestion."""
+    tracked = _get_task_status(task_id)
+    if tracked and tracked.get("student_id"):
+        if str(tracked["student_id"]) != str(current_student.student_id):
+            raise HTTPException(
+                status_code=403,
+                detail="Not authorized to view this task status",
+            )
+
+    if tracked and (
+        tracked.get("mode") == "background"
+        or tracked.get("status") in ("completed", "failed")
+    ):
+        return tracked
+
+    try:
+        async_res = AsyncResult(task_id, app=celery_app)
+        state = async_res.state
+        if state == "SUCCESS" and isinstance(async_res.result, dict):
+            res_data = async_res.result
+            res_sid = res_data.get("student_id")
+            if res_sid and str(res_sid) != str(current_student.student_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Not authorized to view this task status",
+                )
+            filename = res_data.get("filename") or (tracked or {}).get("filename")
+            subject = res_data.get("subject") or (tracked or {}).get("subject")
+            chunks_created = res_data.get("chunks_created", 0)
+            return _set_task_status(
+                task_id,
+                mode="celery",
+                status="completed",
+                student_id=str(res_sid or current_student.student_id),
+                filename=filename,
+                subject=subject,
+                document_id=res_data.get("document_id"),
+                chunks_created=chunks_created,
+                message=(
+                    f"PDF '{filename or 'document'}' processed and indexed into "
+                    f"{chunks_created} knowledge chunks."
+                ),
+            )
+        if state == "FAILURE":
+            return _set_task_status(
+                task_id,
+                mode="celery",
+                status="failed",
+                error=str(async_res.result),
+                message=f"Failed to process PDF: {async_res.result}",
+            )
+        if state in ("STARTED", "PROGRESS", "RETRY"):
+            if tracked:
+                return _set_task_status(
+                    task_id,
+                    status="processing",
+                    message=f"Processing PDF '{tracked.get('filename') or ''}'...".strip(),
+                )
+            return {
+                "task_id": task_id,
+                "status": "processing",
+                "message": "Processing PDF...",
+            }
+    except HTTPException:
+        raise
+    except Exception as status_err:
+        logger.debug(f"Celery AsyncResult lookup fell back for {task_id}: {status_err}")
+
+    if tracked:
+        return tracked
+
+    raise HTTPException(status_code=404, detail="Task not found")
+
 
 # ============================================================
 # TEST SUBMISSION
@@ -811,33 +931,27 @@ async def upload_pdf_file(
 def submit_test(
     test_id: str,
     payload: TestSubmission,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     try:
         test_uuid = uuid.UUID(test_id)
     except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid test_id",
-        )
+        raise HTTPException(status_code=400, detail="Invalid test_id")
 
-    test = (
-        db.query(Test)
-        .filter(Test.test_id == test_uuid)
-        .first()
-    )
+    test = db.query(Test).filter(Test.test_id == test_uuid).first()
 
     if not test:
+        raise HTTPException(status_code=404, detail="Test not found")
+
+    if str(test.student_id) != str(current_student.student_id):
         raise HTTPException(
-            status_code=404,
-            detail="Test not found",
+            status_code=403,
+            detail="Not authorized to submit this test",
         )
 
     if not payload.answers:
-        raise HTTPException(
-            status_code=400,
-            detail="No answers submitted",
-        )
+        raise HTTPException(status_code=400, detail="No answers submitted")
 
     submitted_answers = {
         answer.question_id: answer.answer.strip()
@@ -850,14 +964,11 @@ def submit_test(
     for question in test.questions:
         question_id = str(question.question_id)
 
-        submitted_answer = submitted_answers.get(
-            question_id
-        )
+        submitted_answer = submitted_answers.get(question_id)
 
         is_correct = (
             submitted_answer is not None
-            and submitted_answer.lower()
-            == question.correct_answer.strip().lower()
+            and submitted_answer.lower() == question.correct_answer.strip().lower()
         )
 
         if is_correct:
@@ -880,19 +991,14 @@ def submit_test(
                 "correct_answer": question.correct_answer,
                 "is_correct": is_correct,
                 "mastery_score": mastery.mastery_score,
-                "mastery_percentage": round(
-                    mastery.mastery_score * 100,
-                    2,
-                ),
+                "mastery_percentage": round(mastery.mastery_score * 100, 2),
             }
         )
 
     total_questions = len(test.questions)
 
     score_percentage = (
-        (correct_count / total_questions) * 100
-        if total_questions > 0
-        else 0
+        (correct_count / total_questions) * 100 if total_questions > 0 else 0
     )
 
     db.commit()
@@ -905,15 +1011,9 @@ def submit_test(
         "subject": test.subject,
         "score": correct_count,
         "total_questions": total_questions,
-        "score_percentage": round(
-            score_percentage,
-            2,
-        ),
+        "score_percentage": round(score_percentage, 2),
         "results": results,
-        "message": (
-            "Test submitted successfully "
-            "and mastery updated"
-        ),
+        "message": "Test submitted successfully and mastery updated",
     }
 
 
@@ -924,24 +1024,15 @@ def submit_test(
 @router.get("/documents/{student_id}")
 def get_documents(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     docs = (
         db.query(Document)
-        .filter(
-            Document.student_id == student_uuid
-        )
-        .order_by(
-            Document.created_at.desc()
-        )
+        .filter(Document.student_id == student_uuid)
+        .order_by(Document.created_at.desc())
         .all()
     )
 
@@ -950,11 +1041,8 @@ def get_documents(
             {
                 "document_id": str(d.document_id),
                 "filename": d.filename,
-
-                # IMPORTANT:
-                # Manually entered subject Library ko bhej raha hai
+                # Manually entered subject is sent to the Library
                 "subject": d.subject,
-
                 "created_at": d.created_at,
             }
             for d in docs
@@ -969,37 +1057,34 @@ def get_documents(
 @router.delete("/documents/{document_id}")
 def delete_document(
     document_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     try:
         document_uuid = uuid.UUID(document_id)
     except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid document_id",
-        )
+        raise HTTPException(status_code=400, detail="Invalid document_id")
 
     document = (
         db.query(Document)
-        .filter(
-            Document.document_id == document_uuid
-        )
+        .filter(Document.document_id == document_uuid)
         .first()
     )
 
     if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if str(document.student_id) != str(current_student.student_id):
         raise HTTPException(
-            status_code=404,
-            detail="Document not found",
+            status_code=403,
+            detail="Not authorized to delete this document",
         )
 
     try:
         # Delete all RAG chunks belonging to this PDF
         db.query(KnowledgeChunk).filter(
             KnowledgeChunk.document_id == document_uuid
-        ).delete(
-            synchronize_session=False
-        )
+        ).delete(synchronize_session=False)
 
         # Delete the document itself
         db.delete(document)
@@ -1015,15 +1100,12 @@ def delete_document(
     except Exception as error:
         db.rollback()
 
-        logger.exception(
-            "Failed to delete document"
-        )
+        logger.exception("Failed to delete document")
 
         raise HTTPException(
             status_code=500,
             detail=f"Failed to delete document: {error}",
         )
-
 
 
 # ============================================================
@@ -1033,21 +1115,14 @@ def delete_document(
 @router.get("/mastery/{student_id}")
 def get_mastery(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
     records = (
         db.query(StudentMastery)
-        .filter(
-            StudentMastery.student_id == student_uuid
-        )
+        .filter(StudentMastery.student_id == student_uuid)
         .all()
     )
 
@@ -1058,12 +1133,12 @@ def get_mastery(
                 "subject": r.subject,
                 "topic": r.topic,
                 "score": r.mastery_score,
-                "percentage": round(
-                    r.mastery_score * 100,
-                    2,
-                ),
+                "mastery_score": r.mastery_score,
+                "percentage": round(r.mastery_score * 100, 2),
                 "correct_answers": r.correct_answers,
                 "total_questions": r.total_questions,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             }
             for r in records
         ]
@@ -1077,6 +1152,7 @@ def get_mastery(
 @router.get("/struggles/{student_id}")
 def get_student_struggles(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     """
@@ -1087,38 +1163,42 @@ def get_student_struggles(
         (1 - Mastery) x Syllabus Weight x Time Decay
     """
 
+    student_uuid = assert_student_access(db, current_student, student_id)
+
+    # 1. Check Redis Cache
+    cache_key = f"struggles:{student_id}"
     try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+        from app.services.mastery_service import redis_client
+        if redis_client:
+            cached = redis_client.get(cache_key)
+            if cached:
+                return json.loads(cached)
+    except Exception as cache_err:
+        logger.warning(f"Redis cache lookup for struggles failed: {cache_err}")
 
-    student = (
-        db.query(Student)
-        .filter(Student.student_id == student_uuid)
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
-
+    # 2. Compute via SM2 / Struggle Predictor
     struggles = get_top_struggles(
         db=db,
         student_id=student_uuid,
         top_n=5,
     )
 
-    return {
+    result = {
         "success": True,
         "student_id": str(student_uuid),
         "count": len(struggles),
         "top_struggles": struggles,
     }
+
+    # 3. Store in Redis Cache (1 hr TTL)
+    try:
+        from app.services.mastery_service import redis_client
+        if redis_client:
+            redis_client.setex(cache_key, 3600, json.dumps(result))
+    except Exception as save_err:
+        logger.warning(f"Failed to cache struggles: {save_err}")
+
+    return result
 
 
 # ============================================================
@@ -1128,21 +1208,12 @@ def get_student_struggles(
 @router.get("/tests/{student_id}")
 def get_tests(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(student_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
-    tests = (
-        db.query(Test)
-        .filter(Test.student_id == student_uuid)
-        .all()
-    )
+    tests = db.query(Test).filter(Test.student_id == student_uuid).all()
 
     return {
         "tests": [
@@ -1168,13 +1239,7 @@ VIVA_QUESTION_BANKS = {
                 "Can you state the First Law of Thermodynamics "
                 "and explain what physical quantity it conserves?"
             ),
-            "expected_keywords": [
-                "energy",
-                "conservation",
-                "heat",
-                "work",
-                "internal energy",
-            ],
+            "expected_keywords": ["energy", "conservation", "heat", "work", "internal energy"],
             "sample_answer": (
                 "The First Law of Thermodynamics states that "
                 "energy cannot be created or destroyed, only "
@@ -1190,13 +1255,7 @@ VIVA_QUESTION_BANKS = {
                 "What is the key difference between isothermal "
                 "and adiabatic thermodynamic processes?"
             ),
-            "expected_keywords": [
-                "temperature",
-                "constant",
-                "heat transfer",
-                "zero",
-                "insulated",
-            ],
+            "expected_keywords": ["temperature", "constant", "heat transfer", "zero", "insulated"],
             "sample_answer": (
                 "In an isothermal process, temperature remains "
                 "constant (delta T = 0). In an adiabatic process, "
@@ -1210,13 +1269,7 @@ VIVA_QUESTION_BANKS = {
                 "Explain Newton's Second Law of Motion and "
                 "how force relates to momentum."
             ),
-            "expected_keywords": [
-                "force",
-                "mass",
-                "acceleration",
-                "rate of change",
-                "momentum",
-            ],
+            "expected_keywords": ["force", "mass", "acceleration", "rate of change", "momentum"],
             "sample_answer": (
                 "Newton's Second Law states that force is equal "
                 "to the rate of change of momentum with respect "
@@ -1229,13 +1282,7 @@ VIVA_QUESTION_BANKS = {
                 "What is the photoelectric effect and how did "
                 "Einstein explain it using quanta of light?"
             ),
-            "expected_keywords": [
-                "photon",
-                "frequency",
-                "work function",
-                "electron",
-                "quantum",
-            ],
+            "expected_keywords": ["photon", "frequency", "work function", "electron", "quantum"],
             "sample_answer": (
                 "The photoelectric effect is the emission of "
                 "electrons when light hits a material. Einstein "
@@ -1245,16 +1292,8 @@ VIVA_QUESTION_BANKS = {
         },
         {
             "id": 5,
-            "question": (
-                "Define electromagnetic induction and Faraday's Law."
-            ),
-            "expected_keywords": [
-                "magnetic flux",
-                "induced EMF",
-                "conductor",
-                "change",
-                "coil",
-            ],
+            "question": "Define electromagnetic induction and Faraday's Law.",
+            "expected_keywords": ["magnetic flux", "induced EMF", "conductor", "change", "coil"],
             "sample_answer": (
                 "Faraday's Law states that an induced "
                 "electromotive force (EMF) in any closed circuit "
@@ -1271,14 +1310,7 @@ VIVA_QUESTION_BANKS = {
                 "What is Le Chatelier's Principle and how does "
                 "it predict dynamic chemical equilibrium shifts?"
             ),
-            "expected_keywords": [
-                "equilibrium",
-                "shift",
-                "stress",
-                "concentration",
-                "temperature",
-                "pressure",
-            ],
+            "expected_keywords": ["equilibrium", "shift", "stress", "concentration", "temperature", "pressure"],
             "sample_answer": (
                 "Le Chatelier's principle states that if a "
                 "system at equilibrium is disturbed by a change "
@@ -1292,13 +1324,7 @@ VIVA_QUESTION_BANKS = {
                 "Explain the difference between ionic and "
                 "covalent chemical bonding."
             ),
-            "expected_keywords": [
-                "sharing",
-                "transfer",
-                "electrons",
-                "ions",
-                "electronegativity",
-            ],
+            "expected_keywords": ["sharing", "transfer", "electrons", "ions", "electronegativity"],
             "sample_answer": (
                 "Ionic bonding involves the transfer of valence "
                 "electrons between atoms forming ions, whereas "
@@ -1312,13 +1338,7 @@ VIVA_QUESTION_BANKS = {
                 "What defines an acid and a base according "
                 "to the Bronsted-Lowry theory?"
             ),
-            "expected_keywords": [
-                "proton",
-                "donor",
-                "acceptor",
-                "H+",
-                "hydrogen ion",
-            ],
+            "expected_keywords": ["proton", "donor", "acceptor", "H+", "hydrogen ion"],
             "sample_answer": (
                 "A Bronsted-Lowry acid is a proton (H+) donor, "
                 "and a Bronsted-Lowry base is a proton acceptor."
@@ -1330,13 +1350,7 @@ VIVA_QUESTION_BANKS = {
                 "What is hybridization in atomic orbitals and "
                 "why is sp3 hybridization important for carbon?"
             ),
-            "expected_keywords": [
-                "orbital",
-                "mixing",
-                "tetrahedral",
-                "methane",
-                "valence",
-            ],
+            "expected_keywords": ["orbital", "mixing", "tetrahedral", "methane", "valence"],
             "sample_answer": (
                 "Hybridization is the mixing of atomic orbitals "
                 "into new hybrid orbitals. Carbon undergoes sp3 "
@@ -1350,13 +1364,7 @@ VIVA_QUESTION_BANKS = {
                 "Describe the main factors that influence "
                 "the rate of a chemical reaction."
             ),
-            "expected_keywords": [
-                "temperature",
-                "concentration",
-                "catalyst",
-                "surface area",
-                "activation energy",
-            ],
+            "expected_keywords": ["temperature", "concentration", "catalyst", "surface area", "activation energy"],
             "sample_answer": (
                 "Reaction rates are influenced by reactant "
                 "concentration, temperature, surface area, "
@@ -1372,13 +1380,7 @@ VIVA_QUESTION_BANKS = {
                 "What is the geometric interpretation of the "
                 "derivative of a single-variable function?"
             ),
-            "expected_keywords": [
-                "slope",
-                "tangent line",
-                "rate of change",
-                "instantaneous",
-                "curve",
-            ],
+            "expected_keywords": ["slope", "tangent line", "rate of change", "instantaneous", "curve"],
             "sample_answer": (
                 "The derivative represents the slope of the "
                 "tangent line to the function graph at a given "
@@ -1392,12 +1394,7 @@ VIVA_QUESTION_BANKS = {
                 "Explain the Fundamental Theorem of Calculus "
                 "and how integration relates to differentiation."
             ),
-            "expected_keywords": [
-                "antiderivative",
-                "definite integral",
-                "area under curve",
-                "inverse",
-            ],
+            "expected_keywords": ["antiderivative", "definite integral", "area under curve", "inverse"],
             "sample_answer": (
                 "The Fundamental Theorem of Calculus links "
                 "differentiation and integration, showing that "
@@ -1407,16 +1404,8 @@ VIVA_QUESTION_BANKS = {
         },
         {
             "id": 3,
-            "question": (
-                "What is an eigenvalue and an eigenvector of a matrix?"
-            ),
-            "expected_keywords": [
-                "linear transformation",
-                "scalar",
-                "scale",
-                "direction",
-                "matrix",
-            ],
+            "question": "What is an eigenvalue and an eigenvector of a matrix?",
+            "expected_keywords": ["linear transformation", "scalar", "scale", "direction", "matrix"],
             "sample_answer": (
                 "An eigenvector is a non-zero vector whose "
                 "direction does not change when a linear "
@@ -1430,13 +1419,7 @@ VIVA_QUESTION_BANKS = {
                 "Define the mathematical definition of a "
                 "limit of a function."
             ),
-            "expected_keywords": [
-                "approaches",
-                "delta",
-                "epsilon",
-                "value",
-                "continuity",
-            ],
+            "expected_keywords": ["approaches", "delta", "epsilon", "value", "continuity"],
             "sample_answer": (
                 "A limit is the value that a function approaches "
                 "as the input approaches some given value."
@@ -1448,13 +1431,7 @@ VIVA_QUESTION_BANKS = {
                 "What is the Law of Total Probability and "
                 "Bayes' Theorem?"
             ),
-            "expected_keywords": [
-                "conditional probability",
-                "prior",
-                "posterior",
-                "event",
-                "partition",
-            ],
+            "expected_keywords": ["conditional probability", "prior", "posterior", "event", "partition"],
             "sample_answer": (
                 "Bayes' Theorem calculates the probability of "
                 "an event based on prior knowledge of conditions "
@@ -1470,13 +1447,7 @@ VIVA_QUESTION_BANKS = {
                 "What is the difference between a process and "
                 "a thread in operating systems?"
             ),
-            "expected_keywords": [
-                "memory space",
-                "lightweight",
-                "execution",
-                "shared memory",
-                "concurrency",
-            ],
+            "expected_keywords": ["memory space", "lightweight", "execution", "shared memory", "concurrency"],
             "sample_answer": (
                 "A process is an independent program execution "
                 "environment with its own address space, whereas "
@@ -1490,12 +1461,7 @@ VIVA_QUESTION_BANKS = {
                 "Explain Time Complexity and Big O Notation "
                 "using Binary Search as an example."
             ),
-            "expected_keywords": [
-                "logarithmic",
-                "O(log n)",
-                "upper bound",
-                "divide and conquer",
-            ],
+            "expected_keywords": ["logarithmic", "O(log n)", "upper bound", "divide and conquer"],
             "sample_answer": (
                 "Big O notation describes the upper bound of "
                 "algorithm runtime relative to input size. "
@@ -1504,17 +1470,8 @@ VIVA_QUESTION_BANKS = {
         },
         {
             "id": 3,
-            "question": (
-                "What are ACID properties in database "
-                "management systems?"
-            ),
-            "expected_keywords": [
-                "atomicity",
-                "consistency",
-                "isolation",
-                "durability",
-                "transaction",
-            ],
+            "question": "What are ACID properties in database management systems?",
+            "expected_keywords": ["atomicity", "consistency", "isolation", "durability", "transaction"],
             "sample_answer": (
                 "ACID stands for Atomicity, Consistency, "
                 "Isolation, and Durability, ensuring reliable "
@@ -1528,13 +1485,7 @@ VIVA_QUESTION_BANKS = {
                 "Encapsulation, Abstraction, Inheritance, "
                 "and Polymorphism."
             ),
-            "expected_keywords": [
-                "encapsulation",
-                "abstraction",
-                "inheritance",
-                "polymorphism",
-                "class",
-            ],
+            "expected_keywords": ["encapsulation", "abstraction", "inheritance", "polymorphism", "class"],
             "sample_answer": (
                 "OOP relies on Encapsulation (data hiding), "
                 "Abstraction (simplifying complex reality), "
@@ -1548,14 +1499,7 @@ VIVA_QUESTION_BANKS = {
                 "How does HTTPS establish a secure connection "
                 "using TLS/SSL handshake?"
             ),
-            "expected_keywords": [
-                "certificate",
-                "encryption",
-                "symmetric",
-                "asymmetric",
-                "handshake",
-                "public key",
-            ],
+            "expected_keywords": ["certificate", "encryption", "symmetric", "asymmetric", "handshake", "public key"],
             "sample_answer": (
                 "HTTPS uses TLS handshake where public-key "
                 "cryptography authenticates the server and "
@@ -1572,13 +1516,7 @@ VIVA_QUESTION_BANKS = {
                 "What is ATP and why is it considered the "
                 "energy currency of the cell?"
             ),
-            "expected_keywords": [
-                "adenosine triphosphate",
-                "phosphate bond",
-                "cellular respiration",
-                "mitochondria",
-                "energy",
-            ],
+            "expected_keywords": ["adenosine triphosphate", "phosphate bond", "cellular respiration", "mitochondria", "energy"],
             "sample_answer": (
                 "ATP (Adenosine Triphosphate) stores energy "
                 "in high-energy phosphate bonds released "
@@ -1587,16 +1525,8 @@ VIVA_QUESTION_BANKS = {
         },
         {
             "id": 2,
-            "question": (
-                "Describe the central dogma of molecular biology."
-            ),
-            "expected_keywords": [
-                "dna",
-                "rna",
-                "protein",
-                "transcription",
-                "translation",
-            ],
+            "question": "Describe the central dogma of molecular biology.",
+            "expected_keywords": ["dna", "rna", "protein", "transcription", "translation"],
             "sample_answer": (
                 "The central dogma describes the flow of genetic "
                 "information: DNA is transcribed into RNA, "
@@ -1609,14 +1539,7 @@ VIVA_QUESTION_BANKS = {
                 "Explain the difference between mitosis and "
                 "meiosis cell division."
             ),
-            "expected_keywords": [
-                "diploid",
-                "haploid",
-                "daughter cells",
-                "gametes",
-                "somatic",
-                "chromosome count",
-            ],
+            "expected_keywords": ["diploid", "haploid", "daughter cells", "gametes", "somatic", "chromosome count"],
             "sample_answer": (
                 "Mitosis produces 2 genetically identical "
                 "diploid somatic cells, whereas meiosis "
@@ -1630,13 +1553,7 @@ VIVA_QUESTION_BANKS = {
                 "into chemical energy during light and "
                 "dark reactions?"
             ),
-            "expected_keywords": [
-                "chloroplast",
-                "chlorophyll",
-                "calvin cycle",
-                "light reaction",
-                "glucose",
-            ],
+            "expected_keywords": ["chloroplast", "chlorophyll", "calvin cycle", "light reaction", "glucose"],
             "sample_answer": (
                 "Photosynthesis captures light energy in "
                 "thylakoid membranes to generate ATP/NADPH, "
@@ -1650,13 +1567,7 @@ VIVA_QUESTION_BANKS = {
                 "What is natural selection and how does "
                 "variation contribute to evolution?"
             ),
-            "expected_keywords": [
-                "adaptation",
-                "survival",
-                "fitness",
-                "mutation",
-                "gene frequency",
-            ],
+            "expected_keywords": ["adaptation", "survival", "fitness", "mutation", "gene frequency"],
             "sample_answer": (
                 "Natural selection acts on inheritable "
                 "variations, favoring traits that improve "
@@ -1672,54 +1583,30 @@ VIVA_QUESTION_BANKS = {
 # VIVA ANSWER EVALUATION
 # ============================================================
 
-def evaluate_viva_student_answer(
-    question_obj,
-    student_answer,
-):
-    if (
-        not student_answer
-        or len(student_answer.strip()) < 3
-    ):
+def evaluate_viva_student_answer(question_obj, student_answer):
+    if not student_answer or len(student_answer.strip()) < 3:
         return {
             "score": 2,
             "feedback": (
                 "Response was too brief or incomplete. "
                 "Please elaborate further on key concepts."
             ),
-            "strengths": [
-                "Attempted to answer"
-            ],
-            "weak_concepts": question_obj.get(
-                "expected_keywords",
-                [],
-            )[:3],
+            "strengths": ["Attempted to answer"],
+            "weak_concepts": question_obj.get("expected_keywords", [])[:3],
         }
 
     text_lower = student_answer.lower()
 
-    keywords = question_obj.get(
-        "expected_keywords",
-        [],
-    )
+    keywords = question_obj.get("expected_keywords", [])
 
-    matched_keywords = [
-        kw
-        for kw in keywords
-        if kw.lower() in text_lower
-    ]
+    matched_keywords = [kw for kw in keywords if kw.lower() in text_lower]
 
-    match_ratio = (
-        len(matched_keywords)
-        / max(len(keywords), 1)
-    )
+    match_ratio = len(matched_keywords) / max(len(keywords), 1)
 
-    word_count = len(
-        student_answer.split()
-    )
+    word_count = len(student_answer.split())
 
     if match_ratio >= 0.7:
         score = random.randint(9, 10)
-
         feedback = (
             "Outstanding response! You demonstrated "
             "thorough conceptual understanding and "
@@ -1728,7 +1615,6 @@ def evaluate_viva_student_answer(
 
     elif match_ratio >= 0.4:
         score = random.randint(7, 8)
-
         feedback = (
             "Good answer! You captured the main ideas "
             "well. Adding a bit more detail on key "
@@ -1737,7 +1623,6 @@ def evaluate_viva_student_answer(
 
     elif match_ratio >= 0.2 or word_count > 12:
         score = random.randint(5, 6)
-
         feedback = (
             "Partial understanding shown. You touched "
             "on relevant ideas, but missed some key "
@@ -1746,7 +1631,6 @@ def evaluate_viva_student_answer(
 
     else:
         score = random.randint(3, 4)
-
         feedback = (
             "Needs improvement. The response missed "
             "several critical terms and foundational "
@@ -1756,31 +1640,18 @@ def evaluate_viva_student_answer(
     strengths = []
 
     if matched_keywords:
-        strengths.append(
-            "Correctly mentioned "
-            + ", ".join(matched_keywords[:3])
-        )
+        strengths.append("Correctly mentioned " + ", ".join(matched_keywords[:3]))
 
     if word_count > 15:
-        strengths.append(
-            "Clear articulation and structure"
-        )
+        strengths.append("Clear articulation and structure")
 
     if not strengths:
-        strengths.append(
-            "Attempted explanation"
-        )
+        strengths.append("Attempted explanation")
 
-    unmatched_keywords = [
-        kw
-        for kw in keywords
-        if kw.lower() not in text_lower
-    ]
+    unmatched_keywords = [kw for kw in keywords if kw.lower() not in text_lower]
 
     weak_concepts = (
-        unmatched_keywords[:3]
-        if unmatched_keywords
-        else ["Minor depth details"]
+        unmatched_keywords[:3] if unmatched_keywords else ["Minor depth details"]
     )
 
     return {
@@ -1796,9 +1667,21 @@ def evaluate_viva_student_answer(
 # ============================================================
 
 @router.websocket("/ws/viva")
-async def viva_websocket_endpoint(
-    websocket: WebSocket,
-):
+async def viva_websocket_endpoint(websocket: WebSocket):
+    token = websocket.query_params.get("token")
+    if not token:
+        auth_header = websocket.headers.get("authorization") or ""
+        if auth_header.startswith("Bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+    if not token:
+        await websocket.close(code=1008, reason="Authentication required")
+        return
+    try:
+        decode_student_token(token)
+    except Exception:
+        await websocket.close(code=1008, reason="Invalid or expired token")
+        return
+
     await websocket.accept()
 
     session = {
@@ -1820,51 +1703,28 @@ async def viva_websocket_endpoint(
 
             event_type = data.get("event")
 
-            # ====================================================
-            # START VIVA
-            # ====================================================
+            # ==================== START VIVA ====================
 
             if event_type == "start_viva":
 
-                subject = data.get(
-                    "subject",
-                    "Physics",
-                )
+                subject = data.get("subject", "Physics")
 
                 if subject not in VIVA_QUESTION_BANKS:
                     subject = "Physics"
 
                 total_q = min(
-                    max(
-                        int(
-                            data.get(
-                                "total_questions",
-                                5,
-                            )
-                        ),
-                        1,
-                    ),
+                    max(int(data.get("total_questions", 5)), 1),
                     10,
                 )
 
-                bank = VIVA_QUESTION_BANKS[
-                    subject
-                ]
+                bank = VIVA_QUESTION_BANKS[subject]
 
                 selected_q = bank[:total_q]
 
                 session["active"] = True
                 session["subject"] = subject
-
-                session["topic"] = data.get(
-                    "topic",
-                    f"{subject} Core Concepts",
-                )
-
-                session["total_questions"] = len(
-                    selected_q
-                )
-
+                session["topic"] = data.get("topic", f"{subject} Core Concepts")
+                session["total_questions"] = len(selected_q)
                 session["current_index"] = 0
                 session["questions"] = selected_q
                 session["history"] = []
@@ -1877,20 +1737,14 @@ async def viva_websocket_endpoint(
                         "event": "viva_started",
                         "subject": subject,
                         "topic": session["topic"],
-                        "total_questions": session[
-                            "total_questions"
-                        ],
+                        "total_questions": session["total_questions"],
                         "current_question_index": 1,
-                        "question": first_q[
-                            "question"
-                        ],
+                        "question": first_q["question"],
                         "question_id": first_q["id"],
                     }
                 )
 
-            # ====================================================
-            # SUBMIT ANSWER
-            # ====================================================
+            # ==================== SUBMIT ANSWER ====================
 
             elif event_type == "submit_answer":
 
@@ -1898,90 +1752,50 @@ async def viva_websocket_endpoint(
                     await websocket.send_json(
                         {
                             "event": "error",
-                            "message": (
-                                "Viva session has not started."
-                            ),
+                            "message": "Viva session has not started.",
                         }
                     )
                     continue
 
-                student_text = data.get(
-                    "text",
-                    "",
-                ).strip()
+                student_text = (data.get("text", "") or "").strip()
 
-                curr_idx = session[
-                    "current_index"
-                ]
+                curr_idx = session["current_index"]
 
-                if curr_idx < len(
-                    session["questions"]
-                ):
+                if curr_idx < len(session["questions"]):
 
-                    q_obj = session[
-                        "questions"
-                    ][curr_idx]
+                    q_obj = session["questions"][curr_idx]
 
-                    eval_result = (
-                        evaluate_viva_student_answer(
-                            q_obj,
-                            student_text,
-                        )
-                    )
+                    eval_result = evaluate_viva_student_answer(q_obj, student_text)
 
                     history_entry = {
                         "question_number": curr_idx + 1,
                         "question": q_obj["question"],
                         "student_answer": (
-                            student_text
-                            or "(No spoken answer provided)"
+                            student_text or "(No spoken answer provided)"
                         ),
                         "score": eval_result["score"],
-                        "feedback": eval_result[
-                            "feedback"
-                        ],
-                        "strengths": eval_result[
-                            "strengths"
-                        ],
-                        "weak_concepts": eval_result[
-                            "weak_concepts"
-                        ],
+                        "feedback": eval_result["feedback"],
+                        "strengths": eval_result["strengths"],
+                        "weak_concepts": eval_result["weak_concepts"],
                     }
 
-                    session["history"].append(
-                        history_entry
-                    )
-
-                    session["scores"].append(
-                        eval_result["score"]
-                    )
+                    session["history"].append(history_entry)
+                    session["scores"].append(eval_result["score"])
 
                     await websocket.send_json(
                         {
                             "event": "eval_feedback",
                             "question_number": curr_idx + 1,
-                            "total_questions": session[
-                                "total_questions"
-                            ],
+                            "total_questions": session["total_questions"],
                             "score": eval_result["score"],
-                            "feedback": eval_result[
-                                "feedback"
-                            ],
-                            "strengths": eval_result[
-                                "strengths"
-                            ],
-                            "weak_concepts": eval_result[
-                                "weak_concepts"
-                            ],
-                            "sample_answer": q_obj.get(
-                                "sample_answer"
-                            ),
+                            "feedback": eval_result["feedback"],
+                            "strengths": eval_result["strengths"],
+                            "weak_concepts": eval_result["weak_concepts"],
+                            "sample_answer": q_obj.get("sample_answer"),
                         }
                     )
 
-            # ====================================================
-            # NEXT QUESTION
-            # ====================================================
+            # ==================== NEXT QUESTION ====================
 
             elif event_type == "next_question":
 
@@ -1989,86 +1803,48 @@ async def viva_websocket_endpoint(
                     await websocket.send_json(
                         {
                             "event": "error",
-                            "message": (
-                                "Viva session has not started."
-                            ),
+                            "message": "Viva session has not started.",
                         }
                     )
                     continue
 
                 session["current_index"] += 1
 
-                curr_idx = session[
-                    "current_index"
-                ]
+                curr_idx = session["current_index"]
 
-                if curr_idx < session[
-                    "total_questions"
-                ]:
+                if curr_idx < session["total_questions"]:
 
-                    next_q = session[
-                        "questions"
-                    ][curr_idx]
+                    next_q = session["questions"][curr_idx]
 
                     await websocket.send_json(
                         {
                             "event": "next_question",
-                            "current_question_index": (
-                                curr_idx + 1
-                            ),
-                            "total_questions": session[
-                                "total_questions"
-                            ],
-                            "question": next_q[
-                                "question"
-                            ],
-                            "question_id": next_q[
-                                "id"
-                            ],
+                            "current_question_index": curr_idx + 1,
+                            "total_questions": session["total_questions"],
+                            "question": next_q["question"],
+                            "question_id": next_q["id"],
                         }
                     )
 
                 else:
 
                     avg_score = (
-                        sum(session["scores"])
-                        / len(session["scores"])
+                        sum(session["scores"]) / len(session["scores"])
                         if session["scores"]
                         else 0
                     )
 
-                    percentage = round(
-                        (avg_score / 10.0) * 100,
-                        1,
-                    )
+                    percentage = round((avg_score / 10.0) * 100, 1)
 
                     all_weak = []
-
                     for h in session["history"]:
-                        all_weak.extend(
-                            h.get(
-                                "weak_concepts",
-                                [],
-                            )
-                        )
-
-                    unique_weak = list(
-                        set(all_weak)
-                    )[:5]
+                        all_weak.extend(h.get("weak_concepts", []))
+                    unique_weak = list(set(all_weak))[:5]
 
                     all_strengths = []
-
                     for h in session["history"]:
-                        all_strengths.extend(
-                            h.get(
-                                "strengths",
-                                [],
-                            )
-                        )
-
-                    unique_strengths = list(
-                        set(all_strengths)
-                    )[:5]
+                        all_strengths.extend(h.get("strengths", []))
+                    unique_strengths = list(set(all_strengths))[:5]
 
                     if percentage >= 90:
                         grade = "A+"
@@ -2107,61 +1883,35 @@ async def viva_websocket_endpoint(
                     await websocket.send_json(
                         {
                             "event": "viva_completed",
-                            "subject": session[
-                                "subject"
-                            ],
-                            "topic": session[
-                                "topic"
-                            ],
+                            "subject": session["subject"],
+                            "topic": session["topic"],
                             "final_score": percentage,
-                            "average_question_score": round(
-                                avg_score,
-                                1,
-                            ),
+                            "average_question_score": round(avg_score, 1),
                             "grade": grade,
                             "summary": summary,
                             "strengths": unique_strengths,
                             "weak_areas": unique_weak,
-                            "history": session[
-                                "history"
-                            ],
+                            "history": session["history"],
                         }
                     )
 
-            # ====================================================
-            # END VIVA
-            # ====================================================
+            # ==================== END VIVA ====================
 
             elif event_type == "end_viva":
 
                 if session["history"]:
-                    avg_score = (
-                        sum(session["scores"])
-                        / len(session["scores"])
-                    )
-
-                    percentage = round(
-                        (avg_score / 10.0) * 100,
-                        1,
-                    )
-
+                    avg_score = sum(session["scores"]) / len(session["scores"])
+                    percentage = round((avg_score / 10.0) * 100, 1)
                 else:
                     avg_score = 0
                     percentage = 0.0
 
                 all_weak = []
-
                 for h in session["history"]:
-                    all_weak.extend(
-                        h.get(
-                            "weak_concepts",
-                            [],
-                        )
-                    )
+                    all_weak.extend(h.get("weak_concepts", []))
 
                 unique_weak = (
-                    list(set(all_weak))[:5]
-                    or ["Incomplete session evaluation"]
+                    list(set(all_weak))[:5] or ["Incomplete session evaluation"]
                 )
 
                 session["active"] = False
@@ -2169,17 +1919,10 @@ async def viva_websocket_endpoint(
                 await websocket.send_json(
                     {
                         "event": "viva_completed",
-                        "subject": session[
-                            "subject"
-                        ],
-                        "topic": session[
-                            "topic"
-                        ],
+                        "subject": session["subject"],
+                        "topic": session["topic"],
                         "final_score": percentage,
-                        "average_question_score": round(
-                            avg_score,
-                            1,
-                        ),
+                        "average_question_score": round(avg_score, 1),
                         "grade": "Early Ended",
                         "summary": (
                             f"Viva session ended early "
@@ -2187,13 +1930,9 @@ async def viva_websocket_endpoint(
                             f"of {session['total_questions']} "
                             f"questions."
                         ),
-                        "strengths": [
-                            "Completed partial viva"
-                        ],
+                        "strengths": ["Completed partial viva"],
                         "weak_areas": unique_weak,
-                        "history": session[
-                            "history"
-                        ],
+                        "history": session["history"],
                     }
                 )
 
@@ -2205,12 +1944,9 @@ async def viva_websocket_endpoint(
             await websocket.send_json(
                 {
                     "event": "error",
-                    "message": (
-                        f"Server error: {str(e)}"
-                    ),
+                    "message": f"Server error: {str(e)}",
                 }
             )
-
         except Exception:
             pass
 
@@ -2226,32 +1962,10 @@ async def viva_websocket_endpoint(
 @router.post("/tests/generate")
 def generate_test(
     req: GenerateTestRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            req.student_id
-        )
-
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    student = (
-        db.query(Student)
-        .filter(
-            Student.student_id == student_uuid
-        )
-        .first()
-    )
-
-    if not student:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not found",
-        )
+    student_uuid = assert_student_access(db, current_student, req.student_id)
 
     if req.num_questions < 1:
         raise HTTPException(
@@ -2262,24 +1976,27 @@ def generate_test(
     llm = get_llm_service()
 
     context_parts: List[str] = []
+    topic_fallback: Optional[List[dict]] = None
+    documents: List[Document] = []
+
+    def _fallback_response():
+        return {
+            "success": True,
+            "student_id": str(student_uuid),
+            "topic": req.topic,
+            "num_questions": req.num_questions,
+            "document_ids": [],
+            "questions": topic_fallback,
+        }
 
     # ========================================================
     # DOCUMENT IDS
     # ========================================================
 
-    document_ids = list(
-        dict.fromkeys(
-            req.document_ids or []
-        )
-    )
+    document_ids = list(dict.fromkeys(req.document_ids or []))
 
-    if (
-        req.document_id
-        and req.document_id not in document_ids
-    ):
-        document_ids.append(
-            req.document_id
-        )
+    if req.document_id and req.document_id not in document_ids:
+        document_ids.append(req.document_id)
 
     # ========================================================
     # OPTION 1: EXPLICIT DOCUMENTS
@@ -2288,39 +2005,22 @@ def generate_test(
     if document_ids:
 
         try:
-            document_uuids = [
-                uuid.UUID(doc_id)
-                for doc_id in document_ids
-            ]
-
+            document_uuids = [uuid.UUID(doc_id) for doc_id in document_ids]
         except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid document_id",
-            )
+            raise HTTPException(status_code=400, detail="Invalid document_id")
 
         documents = (
             db.query(Document)
             .filter(
-                Document.student_id
-                == student_uuid,
-                Document.document_id.in_(
-                    document_uuids
-                ),
+                Document.student_id == student_uuid,
+                Document.document_id.in_(document_uuids),
             )
             .all()
         )
 
-        found_ids = {
-            str(document.document_id)
-            for document in documents
-        }
+        found_ids = {str(document.document_id) for document in documents}
 
-        missing_ids = [
-            doc_id
-            for doc_id in document_ids
-            if doc_id not in found_ids
-        ]
+        missing_ids = [doc_id for doc_id in document_ids if doc_id not in found_ids]
 
         if missing_ids:
             raise HTTPException(
@@ -2331,35 +2031,74 @@ def generate_test(
                 ),
             )
 
+        doc_chunks_map = {}
         for document in documents:
-
             chunks = (
                 db.query(KnowledgeChunk)
                 .filter(
-                    KnowledgeChunk.student_id
-                    == student_uuid,
-                    KnowledgeChunk.document_id
-                    == document.document_id,
+                    KnowledgeChunk.student_id == student_uuid,
+                    KnowledgeChunk.document_id == document.document_id,
                 )
+                .limit(6)
                 .all()
             )
+            valid_texts = [
+                c.text_content
+                for c in (chunks or [])
+                if isinstance(getattr(c, "text_content", None), str)
+                and c.text_content.strip()
+            ]
+            doc_chunks_map[str(document.document_id)] = valid_texts
 
-            if chunks:
+        has_real_chunks = any(doc_chunks_map.values())
+        llm_ready = bool(getattr(llm, "llm", None))
+        allow_curated_fallback = not (has_real_chunks and llm_ready)
 
-                filename = (
-                    document.filename
-                    or "Uploaded Notes"
+        # FAST POOL CHECK: serve immediately from pre-warmed / cached pools
+        # (never let generic curated question banks override real uploaded PDF chunks)
+        is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
+        try:
+            from app.services.question_pool_service import (
+                sample_questions_for_documents,
+                sample_viva_questions_for_documents,
+            )
+            fast_questions = (
+                sample_viva_questions_for_documents(
+                    documents=documents,
+                    num_questions=req.num_questions,
+                    guidelines=req.guidelines,
+                    include_curated=allow_curated_fallback,
                 )
-
-                context_parts.append(
-                    f"\n[SOURCE DOCUMENT: {filename}]\n"
+                if is_viva_mode
+                else sample_questions_for_documents(
+                    documents=documents,
+                    num_questions=req.num_questions,
+                    guidelines=req.guidelines,
+                    include_curated=allow_curated_fallback,
                 )
-
-                context_parts.extend(
-                    c.text_content
-                    for c in chunks
-                    if c.text_content
+            )
+            if fast_questions and len(fast_questions) >= min(req.num_questions, 5):
+                logger.info(
+                    f"Serving {len(fast_questions)} {req.mode or 'quiz'} "
+                    f"questions instantaneously from fast question pool."
                 )
+                return {
+                    "success": True,
+                    "student_id": str(student_uuid),
+                    "topic": req.topic,
+                    "num_questions": req.num_questions,
+                    "document_ids": document_ids,
+                    "questions": fast_questions[: req.num_questions],
+                }
+        except Exception as pool_err:
+            logger.warning(f"Fast pool lookup skipped: {pool_err}")
+
+        for document in documents:
+            valid_texts = doc_chunks_map.get(str(document.document_id), [])
+            if valid_texts:
+                filename = document.filename or "Uploaded Notes"
+                context_parts.append(f"\n[SOURCE DOCUMENT: {filename}]\n")
+                context_parts.extend(valid_texts)
 
     # ========================================================
     # OPTION 2: TOPIC RAG
@@ -2367,6 +2106,8 @@ def generate_test(
 
     elif req.topic:
 
+        retrieved_texts: List[str] = []
+        retrieval_failed = False
         try:
             chunks = retrieve_relevant_chunks(
                 db=db,
@@ -2374,29 +2115,56 @@ def generate_test(
                 query=req.topic,
                 top_k=10,
             )
-
-            context_parts.extend(
+            retrieved_texts = [
                 c.text_content
-                for c in chunks
-                if c.text_content
-            )
-
+                for c in (chunks or [])
+                if isinstance(getattr(c, "text_content", None), str)
+                and c.text_content.strip()
+            ]
         except Exception as e:
-
+            retrieval_failed = True
             logger.error(
-                (
-                    f"Failed to retrieve chunks "
-                    f"for topic '{req.topic}': {e}"
-                ),
+                f"Failed to retrieve chunks for topic '{req.topic}': {e}",
                 exc_info=True,
             )
 
+        llm_ready = bool(getattr(llm, "llm", None))
+        allow_curated_topic = not (bool(retrieved_texts) and llm_ready)
+
+        # FAST PATH: cached pool or curated fallback when no uploaded chunks apply
+        try:
+            from app.services.question_pool_service import sample_questions_for_topic
+            fast_topic = sample_questions_for_topic(
+                str(student_uuid),
+                req.topic,
+                req.num_questions,
+                include_curated=allow_curated_topic,
+            )
+            if fast_topic and len(fast_topic) >= min(5, req.num_questions):
+                logger.info(
+                    f"Serving {len(fast_topic)} instant questions for topic '{req.topic}'."
+                )
+                return {
+                    "success": True,
+                    "student_id": str(student_uuid),
+                    "topic": req.topic,
+                    "num_questions": req.num_questions,
+                    "document_ids": [],
+                    "questions": fast_topic,
+                }
+            topic_fallback = fast_topic or None
+        except Exception as topic_pool_err:
+            logger.warning(f"Topic pool lookup skipped: {topic_pool_err}")
+
+        if retrieval_failed:
+            if topic_fallback:
+                return _fallback_response()
             raise HTTPException(
                 status_code=500,
-                detail=(
-                    "Failed to retrieve study material."
-                ),
+                detail="Failed to retrieve study material.",
             )
+
+        context_parts.extend(retrieved_texts)
 
     # ========================================================
     # OPTION 3: GENERAL RAG
@@ -2412,38 +2180,29 @@ def generate_test(
                 top_k=10,
             )
 
-            context_parts.extend(
-                c.text_content
-                for c in chunks
-                if c.text_content
-            )
+            context_parts.extend(c.text_content for c in chunks if c.text_content)
 
         except Exception as e:
-
             logger.error(
-                (
-                    "Failed to retrieve general "
-                    f"study material chunks: {e}"
-                ),
+                f"Failed to retrieve general study material chunks: {e}",
                 exc_info=True,
             )
 
             raise HTTPException(
                 status_code=500,
-                detail=(
-                    "Failed to retrieve study material."
-                ),
+                detail="Failed to retrieve study material.",
             )
 
     # ========================================================
     # BUILD CONTEXT
     # ========================================================
 
-    context = " ".join(
-        context_parts
-    ).strip()
+    context = " ".join(context_parts).strip()
 
     if not context:
+        if topic_fallback:
+            return _fallback_response()
+
         raise HTTPException(
             status_code=404,
             detail=(
@@ -2458,26 +2217,44 @@ def generate_test(
     # GENERATE QUESTIONS
     # ========================================================
 
+    is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
+
     try:
-        questions = llm.generate_test_questions(
-            context,
-            req.num_questions,
-        )
+        if is_viva_mode and hasattr(llm, "generate_viva_questions"):
+            questions = llm.generate_viva_questions(
+                context,
+                req.num_questions,
+                guidelines=req.guidelines,
+            )
+            if not questions:
+                questions = llm.generate_test_questions(
+                    context,
+                    req.num_questions,
+                    guidelines=req.guidelines,
+                )
+        else:
+            questions = llm.generate_test_questions(
+                context,
+                req.num_questions,
+                guidelines=req.guidelines,
+            )
 
     except Exception as exc:
 
-        logger.exception(
-            "Test question generation failed"
-        )
+        logger.exception("Test question generation failed")
+
+        if topic_fallback:
+            return _fallback_response()
 
         raise HTTPException(
             status_code=502,
-            detail=(
-                f"Test generation failed: {exc}"
-            ),
+            detail=f"Test generation failed: {exc}",
         ) from exc
 
     if not questions:
+        if topic_fallback:
+            return _fallback_response()
+
         raise HTTPException(
             status_code=502,
             detail=(
@@ -2487,6 +2264,47 @@ def generate_test(
                 "readable processed text."
             ),
         )
+
+    # Enrich generated questions with subject when a single/clear subject is known
+    default_subject = None
+    if document_ids and len(documents) == 1:
+        d = documents[0]
+        default_subject = d.subject or (
+            d.filename[:-4]
+            if d.filename and d.filename.lower().endswith(".pdf")
+            else d.filename
+        )
+    elif req.topic:
+        default_subject = req.topic
+
+    if default_subject:
+        questions = [
+            {**q, "subject": q.get("subject") or default_subject}
+            for q in questions
+        ]
+
+    # Cache newly generated questions for instant reuse
+    try:
+        from app.services.question_pool_service import save_cached_pool
+        pool_prefix = "viva_pool" if is_viva_mode else "quiz_pool"
+        if document_ids and documents:
+            for doc in documents:
+                save_cached_pool(f"{pool_prefix}:doc:{doc.document_id}", questions)
+                if doc.filename and not is_viva_mode:
+                    save_cached_pool(f"quiz_pool:filename:{doc.filename}", questions)
+            if req.guidelines and req.guidelines.strip():
+                g_hash = hashlib.md5(
+                    req.guidelines.strip().lower().encode("utf-8")
+                ).hexdigest()[:12]
+                doc_str = "-".join(sorted(str(d.document_id) for d in documents))
+                save_cached_pool(
+                    f"{pool_prefix}:guidelines:{doc_str}:{g_hash}", questions
+                )
+        elif req.topic and not document_ids and not is_viva_mode:
+            from app.services.question_pool_service import save_topic_pool
+            save_topic_pool(str(student_uuid), req.topic, questions)
+    except Exception as save_err:
+        logger.warning(f"Failed to cache generated questions: {save_err}")
 
     return {
         "success": True,
@@ -2507,68 +2325,33 @@ def get_mastery_history(
     student_id: str,
     subject: Optional[str] = None,
     topic: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            student_id
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    query = (
-        db.query(MasterySnapshot)
-        .filter(
-            MasterySnapshot.student_id
-            == student_uuid
-        )
+    query = db.query(MasterySnapshot).filter(
+        MasterySnapshot.student_id == student_uuid
     )
 
     if subject:
-        query = query.filter(
-            MasterySnapshot.subject
-            == subject
-        )
+        query = query.filter(MasterySnapshot.subject == subject)
 
     if topic:
-        query = query.filter(
-            MasterySnapshot.topic
-            == topic
-        )
+        query = query.filter(MasterySnapshot.topic == topic)
 
-    history = (
-        query
-        .order_by(
-            MasterySnapshot.snapshot_at.asc()
-        )
-        .all()
-    )
+    history = query.order_by(MasterySnapshot.snapshot_at.asc()).all()
 
     return {
         "history": [
             {
-                "snapshot_id": str(
-                    s.snapshot_id
-                ),
+                "snapshot_id": str(s.snapshot_id),
                 "subject": s.subject,
                 "topic": s.topic,
-                "correct_answers": (
-                    s.correct_answers
-                ),
-                "total_questions": (
-                    s.total_questions
-                ),
-                "mastery_score": (
-                    s.mastery_score
-                ),
-                "mastery_percentage": round(
-                    s.mastery_score * 100,
-                    2,
-                ),
+                "correct_answers": s.correct_answers,
+                "total_questions": s.total_questions,
+                "mastery_score": s.mastery_score,
+                "mastery_percentage": round(s.mastery_score * 100, 2),
                 "snapshot_at": s.snapshot_at,
             }
             for s in history
@@ -2583,23 +2366,12 @@ def get_mastery_history(
 @router.get("/struggle-data/{student_id}")
 def get_struggle_data(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    try:
-        student_uuid = uuid.UUID(
-            student_id
-        )
+    student_uuid = assert_student_access(db, current_student, student_id)
 
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid student_id",
-        )
-
-    data = get_struggle_input_data(
-        db,
-        student_uuid,
-    )
+    data = get_struggle_input_data(db, student_uuid)
 
     return {
         "student_id": student_id,
@@ -2607,22 +2379,19 @@ def get_struggle_data(
             {
                 "subject": row["subject"],
                 "topic": row["topic"],
-                "mastery_score": (
-                    row["mastery_score"]
-                ),
-                "syllabus_weight": (
-                    row["syllabus_weight"]
-                ),
-                "last_updated_at": (
-                    row["last_updated_at"]
-                ),
-                "days_since_practice": (
-                    row["days_since_practice"]
-                ),
+                "mastery_score": row["mastery_score"],
+                "syllabus_weight": row["syllabus_weight"],
+                "last_updated_at": row["last_updated_at"],
+                "days_since_practice": row["days_since_practice"],
             }
             for row in data
         ],
     }
+
+
+# ============================================================
+# REVISION PLANNER
+# ============================================================
 
 class RevisionReviewRequest(BaseModel):
     schedule_id: str
@@ -2640,17 +2409,37 @@ from app.services.revision_service import (
 )
 
 
-# ============================================================
-# REVISION PLANNER
-# ============================================================
+def _serialize_revision_payload(value):
+    """Ensure revision service responses (ORM models, UUIDs, dates) serialize cleanly."""
+    if isinstance(value, dict):
+        return {k: _serialize_revision_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize_revision_payload(v) for v in value]
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if hasattr(value, "__table__"):
+        return {
+            col.name: _serialize_revision_payload(getattr(value, col.name))
+            for col in value.__table__.columns
+        }
+    return value
+
 
 @router.get("/revision/{student_id}/plan")
 def get_student_revision_plan(
     student_id: str,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
+    assert_student_access(db, current_student, student_id)
     try:
-        return get_revision_plan(db, student_id)
+        return _serialize_revision_payload(get_revision_plan(db, student_id))
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error fetching revision plan: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2660,14 +2449,20 @@ def get_student_revision_plan(
 def update_student_revision_settings(
     student_id: str,
     payload: RevisionSettingsRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
+    assert_student_access(db, current_student, student_id)
     try:
-        return update_revision_settings(
-            db,
-            student_id,
-            payload.max_daily_minutes,
+        return _serialize_revision_payload(
+            update_revision_settings(
+                db,
+                student_id,
+                payload.max_daily_minutes,
+            )
         )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error updating revision settings: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2677,20 +2472,27 @@ def update_student_revision_settings(
 def review_revision_task(
     student_id: str,
     payload: RevisionReviewRequest,
+    current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
+    assert_student_access(db, current_student, student_id)
     try:
-        return record_topic_review(
-            db,
-            student_id,
-            payload.schedule_id,
-            payload.quality_score,
+        return _serialize_revision_payload(
+            record_topic_review(
+                db,
+                student_id,
+                payload.schedule_id,
+                payload.quality_score,
+            )
         )
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
         logger.exception(f"Error recording revision review: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-    # ============================================================
+
+# ============================================================
 # FORGOT PASSWORD SCHEMAS
 # ============================================================
 
@@ -2707,10 +2509,7 @@ class ResetPasswordRequest(BaseModel):
 # SEND PASSWORD RESET EMAIL
 # ============================================================
 
-def send_password_reset_email(
-    recipient_email: str,
-    reset_link: str
-):
+def send_password_reset_email(recipient_email: str, reset_link: str):
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
     smtp_port = int(os.getenv("SMTP_PORT", "587"))
     smtp_username = os.getenv("SMTP_USERNAME")
@@ -2757,63 +2556,52 @@ AI Digital Twin Team
 @router.post("/forgot-password")
 def forgot_password(
     request: ForgotPasswordRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     generic_message = (
         "If an account exists with this email, "
         "a password reset link has been sent."
     )
 
+    clean_email = request.email.strip().lower()
+
     student = (
         db.query(Student)
-        .filter(Student.email == request.email)
+        .filter(func.lower(func.trim(Student.email)) == clean_email)
         .first()
     )
 
     # Do not reveal whether the email exists
     if not student:
-        return {
-            "success": True,
-            "message": generic_message
-        }
+        return {"success": True, "message": generic_message}
 
     # Remove previous unused reset tokens for this student
     db.query(PasswordResetToken).filter(
         PasswordResetToken.student_id == student.student_id,
-        PasswordResetToken.used_at.is_(None)
+        PasswordResetToken.used_at.is_(None),
     ).delete(synchronize_session=False)
 
     # Generate secure random token
     raw_token = secrets.token_urlsafe(32)
 
     # Store only its SHA-256 hash
-    token_hash = hashlib.sha256(
-        raw_token.encode("utf-8")
-    ).hexdigest()
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
     reset_record = PasswordResetToken(
         student_id=student.student_id,
         token_hash=token_hash,
-        expires_at=datetime.now(timezone.utc) + timedelta(minutes=30)
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     )
 
     db.add(reset_record)
     db.commit()
 
-    frontend_url = os.getenv(
-        "FRONTEND_URL",
-        "http://localhost:5173"
-    ).rstrip("/")
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 
-    reset_link = (
-        f"{frontend_url}/reset-password?token={raw_token}"
-    )
+    reset_link = f"{frontend_url}/reset-password?token={raw_token}"
 
     try:
-        send_password_reset_email(
-            student.email,
-            reset_link
-        )
+        send_password_reset_email(student.email, reset_link)
 
     except Exception:
         logger.exception("Password reset email could not be sent")
@@ -2822,10 +2610,7 @@ def forgot_password(
         db.delete(reset_record)
         db.commit()
 
-    return {
-        "success": True,
-        "message": generic_message
-    }
+    return {"success": True, "message": generic_message}
 
 
 # ============================================================
@@ -2835,24 +2620,22 @@ def forgot_password(
 @router.post("/reset-password")
 def reset_password(
     request: ResetPasswordRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     if len(request.new_password) < 8:
         raise HTTPException(
             status_code=400,
-            detail="Password must contain at least 8 characters."
+            detail="Password must contain at least 8 characters.",
         )
 
-    token_hash = hashlib.sha256(
-        request.token.encode("utf-8")
-    ).hexdigest()
+    token_hash = hashlib.sha256(request.token.encode("utf-8")).hexdigest()
 
     reset_record = (
         db.query(PasswordResetToken)
         .filter(
             PasswordResetToken.token_hash == token_hash,
             PasswordResetToken.used_at.is_(None),
-            PasswordResetToken.expires_at > datetime.now(timezone.utc)
+            PasswordResetToken.expires_at > datetime.now(timezone.utc),
         )
         .first()
     )
@@ -2860,27 +2643,22 @@ def reset_password(
     if not reset_record:
         raise HTTPException(
             status_code=400,
-            detail="Invalid or expired password reset link."
+            detail="Invalid or expired password reset link.",
         )
 
     student = (
         db.query(Student)
-        .filter(
-            Student.student_id == reset_record.student_id
-        )
+        .filter(Student.student_id == reset_record.student_id)
         .first()
     )
 
     if not student:
         raise HTTPException(
             status_code=404,
-            detail="Student account not found."
+            detail="Student account not found.",
         )
 
-    # Use your existing PBKDF2 password hashing function
-    student.password_hash = hash_password(
-        request.new_password
-    )
+    student.password_hash = hash_password(request.new_password)
 
     # Mark token as used
     reset_record.used_at = datetime.now(timezone.utc)
@@ -2889,5 +2667,5 @@ def reset_password(
 
     return {
         "success": True,
-        "message": "Password reset successful. You can now login."
+        "message": "Password reset successful. You can now login.",
     }

@@ -3,17 +3,19 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from database.models import (
+    RevisionHistory,
     RevisionSchedule,
     StudentRevisionSettings,
     StudentMastery,
     StudentMasteryHistory,
 )
 
+from app.services.sm2_service import SM2State, review as sm2_review
 from app.services.struggle_service import get_top_struggles
 
 
 # ============================================================
-# SM-2 SPACED REPETITION ALGORITHM
+# SM-2 SPACED REPETITION ALGORITHM (delegates to sm2_service)
 # ============================================================
 
 def calculate_sm2(
@@ -22,54 +24,18 @@ def calculate_sm2(
     interval_days: int,
     quality: int,
 ):
-    """
-    SuperMemo-2 (SM-2) Spaced Repetition Algorithm.
-
-    Quality scale (0 to 5):
-    5: Perfect response
-    4: Correct response after a hesitation
-    3: Correct response recalled with serious difficulty
-    2: Incorrect response; correct answer seemed easy to remember
-    1: Incorrect response; correct answer remembered
-    0: Complete blackout
-
-    Returns:
-        (new_repetition, new_ease_factor, new_interval_days)
-    """
-
-    quality = max(0, min(5, int(quality)))
-
-    # Calculate new ease factor
-    new_ef = ease_factor + (
-        0.1
-        - (5 - quality) * (0.08 + (5 - quality) * 0.02)
+    """Execute SM-2 calculation via the shared sm2_service engine."""
+    quality_clamped = max(0, min(5, int(quality)))
+    result = sm2_review(
+        SM2State(
+            repetition_number=repetition,
+            easiness_factor=ease_factor,
+            interval_days=interval_days,
+        ),
+        quality=quality_clamped,
     )
-
-    # SM-2 minimum ease factor
-    if new_ef < 1.3:
-        new_ef = 1.3
-
-    new_ef = round(new_ef, 3)
-
-    if quality < 3:
-        # Failed review
-        new_repetition = 0
-        new_interval = 1
-
-    else:
-        # Successful review
-        if repetition == 0:
-            new_interval = 1
-
-        elif repetition == 1:
-            new_interval = 6
-
-        else:
-            new_interval = round(interval_days * new_ef)
-
-        new_repetition = repetition + 1
-
-    return new_repetition, new_ef, max(1, new_interval)
+    ns = result.new_state
+    return ns.repetition_number, round(ns.easiness_factor, 3), max(1, ns.interval_days)
 
 
 # ============================================================
@@ -210,34 +176,68 @@ def sync_struggles_to_revision_schedule(
             )
 
     # --------------------------------------------------------
+    # Normalise + de-duplicate struggles
+    # --------------------------------------------------------
+    # The same topic can appear several times (different casing, stray
+    # spaces, blank vs "General" subject). The table is unique on
+    # (student, subject, topic), so merge duplicates first and keep the
+    # worst (highest) struggle score.
+
+    def _clean(value, default=""):
+        return " ".join(str(value or "").split()) or default
+
+    def _key(subject_name, topic_name):
+        return (subject_name.lower(), topic_name.lower())
+
+    unique_items = {}
+
+    for item in struggles:
+        topic_name = _clean(item.get("topic"))
+        subject_name = _clean(item.get("subject"), "General")
+
+        if not topic_name:
+            continue
+
+        key = _key(subject_name, topic_name)
+        score = float(item.get("struggle_score", 0.5))
+
+        if key not in unique_items or score > unique_items[key]["struggle_score"]:
+            unique_items[key] = {
+                "topic": topic_name,
+                "subject": subject_name,
+                "struggle_score": score,
+                "syllabus_weight": float(item.get("syllabus_weight", 1.0)),
+            }
+
+    # --------------------------------------------------------
+    # Existing schedules, indexed by the same normalised key
+    # --------------------------------------------------------
+
+    existing_by_key = {}
+
+    for row in (
+        db.query(RevisionSchedule)
+        .filter(RevisionSchedule.student_id == student_id)
+        .order_by(RevisionSchedule.created_at.asc())
+        .all()
+    ):
+        existing_by_key.setdefault(
+            _key(_clean(row.subject, "General"), _clean(row.topic)),
+            row,
+        )
+
+    # --------------------------------------------------------
     # Create/update revision schedules
     # --------------------------------------------------------
 
-    for item in struggles:
+    for key, item in unique_items.items():
 
         topic_name = item["topic"]
         subject_name = item["subject"]
+        struggle_score = item["struggle_score"]
+        syllabus_weight = item["syllabus_weight"]
 
-        struggle_score = float(
-            item.get("struggle_score", 0.5)
-        )
-
-        syllabus_weight = float(
-            item.get("syllabus_weight", 1.0)
-        )
-
-        # ----------------------------------------------------
-        # Find existing schedule
-        # ----------------------------------------------------
-
-        existing = (
-            db.query(RevisionSchedule)
-            .filter(
-                RevisionSchedule.student_id == student_id,
-                RevisionSchedule.topic == topic_name,
-            )
-            .first()
-        )
+        existing = existing_by_key.get(key)
 
         estimated_mins = estimate_study_minutes(
             struggle_score,
@@ -270,6 +270,7 @@ def sync_struggles_to_revision_schedule(
             )
 
             db.add(new_schedule)
+            existing_by_key[key] = new_schedule
 
         # ----------------------------------------------------
         # Update existing schedule
@@ -278,11 +279,8 @@ def sync_struggles_to_revision_schedule(
         else:
 
             existing.struggle_score = struggle_score
-            existing.subject = subject_name
             existing.estimated_minutes = estimated_mins
 
-            # IMPORTANT:
-            # Model uses next_review_date, not scheduled_date
             is_overdue = (
                 existing.next_review_date <= today
                 and existing.status == "PENDING"
@@ -293,12 +291,10 @@ def sync_struggles_to_revision_schedule(
                 is_overdue,
             )
 
-            # If task is due and not completed,
-            # keep it pending.
-            if (
-                existing.next_review_date <= today
-                and existing.status != "COMPLETED"
-            ):
+            # A task that is due (including a COMPLETED one whose
+            # spaced-repetition interval has elapsed) goes back to PENDING.
+            # Without this, a reviewed topic never came back for revision.
+            if existing.next_review_date <= today:
                 existing.status = "PENDING"
 
     db.commit()
@@ -456,13 +452,21 @@ def get_revision_plan(
         )
     ]
 
+    def _reviewed_today(task):
+        # last_reviewed_at is stored as naive UTC; compare in local time
+        if not task.last_reviewed_at:
+            return False
+        reviewed = task.last_reviewed_at
+        if reviewed.tzinfo is None:
+            reviewed = reviewed.replace(tzinfo=timezone.utc)
+        return reviewed.astimezone().date() == today
+
+    # A reviewed task is rescheduled into the future right away, so
+    # "completed today" must be judged by when it was reviewed.
     completed_today = [
         task
         for task in tasks
-        if (
-            task.next_review_date == today
-            and task.status == "COMPLETED"
-        )
+        if task.status == "COMPLETED" and _reviewed_today(task)
     ]
 
     upcoming_tasks = [
@@ -495,6 +499,10 @@ def get_revision_plan(
             "estimated_minutes": task.estimated_minutes,
             "scheduled_date": task.next_review_date.isoformat(),
             "status": task.status,
+            "completed_today": (
+                task.status == "COMPLETED"
+                and _reviewed_today(task)
+            ),
             "last_reviewed_at": (
                 task.last_reviewed_at.isoformat()
                 if task.last_reviewed_at
@@ -525,7 +533,7 @@ def get_revision_plan(
 
         "upcoming_tasks": [
             format_task(task)
-            for task in upcoming_tasks[:10]
+            for task in upcoming_tasks
         ],
 
         "all_tasks": [
@@ -578,18 +586,35 @@ def record_topic_review(
         )
 
     # --------------------------------------------------------
-    # Calculate SM-2
+    # Calculate SM-2 + record RevisionHistory audit row
     # --------------------------------------------------------
 
+    ef_before = float(schedule.easiness_factor)
+    interval_before = int(schedule.interval_days)
+    rep_before = int(schedule.repetition_number)
+
     new_rep, new_ef, new_interval = calculate_sm2(
-        repetition=schedule.repetition_number,
-        ease_factor=schedule.easiness_factor,
-        interval_days=schedule.interval_days,
+        repetition=rep_before,
+        ease_factor=ef_before,
+        interval_days=interval_before,
         quality=quality_score,
     )
 
     now_time = datetime.now(timezone.utc)
     today = date.today()
+
+    history_entry = RevisionHistory(
+        schedule_id=schedule.id,
+        quality=max(0, min(5, int(quality_score))),
+        was_success=int(quality_score) >= 3,
+        easiness_factor_before=ef_before,
+        interval_days_before=interval_before,
+        repetition_number_before=rep_before,
+        easiness_factor_after=new_ef,
+        interval_days_after=new_interval,
+        repetition_number_after=new_rep,
+    )
+    db.add(history_entry)
 
     # --------------------------------------------------------
     # Update schedule

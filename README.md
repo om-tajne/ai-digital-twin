@@ -40,27 +40,40 @@ graph TD
 
 ## 📂 Project Structure
 
-```
+```text
 ai-digital-twin/
 ├── database/
 │   ├── migrations/
 │   │   └── init.sql         # PostgreSQL schema & pgvector initialization
 │   ├── models.py            # SQLAlchemy ORM Models
+│   ├── seed_syllabus_weights.py # DB Seeding script for syllabus
 │   └── session.py           # DB connection session factory
 ├── fastapi-backend/
-│   ├── app/                 # FastAPI application routes (RAG, BKT, LLM)
+│   ├── app/                 # FastAPI app & routes (RAG, BKT, LLM, services)
+│   ├── tests/               # Pytest test suites
 │   ├── worker/              # Celery background tasks for PDF extraction
-│   └── Dockerfile
+│   ├── Dockerfile
+│   └── requirements.txt     # Python dependencies
 ├── node-backend/
+│   ├── models/              # Express models (e.g., Payment)
 │   ├── src/                 # Express controllers, routes, Redis caching
-│   └── Dockerfile
+│   ├── Dockerfile
+│   └── package.json         # Node.js dependencies
 ├── frontend/
-│   ├── src/                 # React UI (Quiz UI, Uploads, Dashboard)
-│   └── Dockerfile
+│   ├── public/              # Static assets
+│   ├── src/                 # React UI (Dashboard, Auth, Uploads, Services)
+│   ├── Dockerfile
+│   ├── package.json         # React dependencies
+│   └── vite.config.js       # Vite configuration
+├── fix_*.py                 # Utility python scripts to clean codebase
+├── test_revision.py         # Utility script for testing revisions
+├── reset_student_password.py # Utility script to reset student passwords
 ├── docker-compose.yml       # Multi-container orchestrator
 ├── package.json             # Root monorepo scripts
 ├── start.bat                # Windows one-click launcher script
 ├── .env.example             # Template for environment variables
+├── .gitignore               # Git ignored files
+├── .dockerignore            # Docker ignored files
 └── README.md
 ```
 
@@ -69,63 +82,61 @@ ai-digital-twin/
 ## 🚀 Getting Started
 
 ### Prerequisites
+- **Node.js** 18+ and **Python** 3.10+ (`python3` on macOS/Linux)
+- **Docker Desktop** (running) - provides PostgreSQL + pgvector and Redis
+- A free **Gemini API key** - https://aistudio.google.com/apikey
 
-Ensure you have the following installed on your machine:
-- **Node.js** (v18+)
-- **Python** (v3.10+)
-- **Docker Desktop** (running)
+### Run it (Windows, macOS, Linux)
 
----
-
-### Environment Setup
-
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd ai-digital-twin
-   ```
-
-2. Copy the example `.env` file:
-   ```bash
-   cp .env.example .env
-   ```
-
----
-
-### 🏃 Running the Application ("In One Go")
-
-#### Method 1: Standard Development Mode (Recommended)
-
-Run the one-click startup script (or `npm start`):
-
-**On Windows:**
-```cmd
-start.bat
-```
-or via npm:
 ```bash
+git clone <repository-url>
+cd ai-digital-twin
 npm start
 ```
 
-This command automatically:
-1. Starts PostgreSQL (`:5434`) and Redis (`:6379`) via Docker.
-2. Launches Node.js API (`:5000`), FastAPI (`:8000`), and React Frontend (`:5173`) concurrently.
+`npm start` (or double-click `start.bat` on Windows) does everything:
+1. creates `.env` from `.env.example` if it is missing,
+2. installs the Node and Python dependencies on the first run,
+3. starts PostgreSQL (`:5434`) and Redis (`:6379`) in Docker and waits until they are healthy,
+4. launches the Node API (`:5000`), FastAPI (`:8000`), the Celery worker and the React app (`:5173`).
 
----
-
-#### Method 2: Full Docker Container Mode
-
-To run all services fully containerized inside Docker:
-
+### Demo Data (Presentation & Submission)
+Populate sample PDFs, RAG chunks, mastery progress, quiz history, AI Viva sessions, and SM-2 study schedules in one command:
 ```bash
-npm run docker:up
+npm run seed
 ```
-*(or `docker compose up --build`)*
+Demo student accounts created by `npm run seed` (or click **Demo Student** on `/login`):
+- **Pro Demo Student:** `demo@aidigitaltwin.com` / `Demo@1234` (Aarav Sharma — full telemetry + Pro unlocked)
+- **Free Demo Student:** `demo.free@aidigitaltwin.com` / `Demo@1234` (Ananya Patel — showcases Razorpay Pro upgrade)
 
-To stop all containers:
+**Before your first real session, open `.env` and set `GEMINI_API_KEY`**, then restart.
+Open **http://localhost:5173**, sign up, upload a PDF under *Upload*, then use *Test Practice*.
+
+Database tables are created and upgraded automatically on every FastAPI start - there is no manual migration step.
+
+Already have your own Postgres (with the `pgvector` extension) and Redis? Put their URLs in `.env` and run `SKIP_DOCKER=1 npm start`
+(on Windows PowerShell: `$env:SKIP_DOCKER=1; npm start`).
+
+### Run everything in Docker instead
 ```bash
+npm run docker:up      # = docker compose up --build   (UI on http://localhost:5173)
 npm run docker:down
 ```
+`GEMINI_API_KEY`, `RAZORPAY_*` etc. are read from your `.env` and passed into the containers.
+
+### Scanned PDFs (OCR)
+Image-only PDFs are read with Tesseract OCR. Docker already includes it. For `npm start`, install
+[Tesseract](https://github.com/tesseract-ocr/tesseract) and [Poppler](https://poppler.freedesktop.org/) and make sure they are on your PATH,
+or set `TESSERACT_CMD` / `POPPLER_PATH` in `.env`.
+
+### Troubleshooting
+| Symptom | Fix |
+| :--- | :--- |
+| "Docker was not found" / containers fail | Start Docker Desktop, or use `SKIP_DOCKER=1` with your own Postgres + Redis |
+| Notes list shows an error with **Retry** | FastAPI isn't running or is busy - check the `FASTAPI` log lines |
+| Quiz/viva fails | `GEMINI_API_KEY` missing or invalid in `.env` |
+| Pro Plan payment fails | Add Razorpay test keys (`RAZORPAY_*`) to `.env` |
+| `vector` extension error | Postgres must be pgvector-enabled (the Docker image `pgvector/pgvector:pg16` is) |
 
 ---
 
@@ -145,13 +156,24 @@ npm run docker:down
 
 ### Node.js Backend (`http://localhost:5000`)
 - `POST /api/login` - Authenticate users
+- `POST /api/students` - Create a student profile
+- `GET /api/students` - Get all students
 - `GET /api/students/:student_id/top-struggles` - Ranked struggle predictions (Redis cached)
+- `POST /api/create-order` - Create Razorpay payment order
+- `POST /api/verify` - Verify Razorpay payment
+- `POST /api/webhook` - Razorpay webhook handler
 
 ### FastAPI Backend (`http://localhost:8000`)
+- `POST /api/v1/login` - FastAPI authentication
 - `POST /api/v1/students` - Create a student profile
 - `POST /api/v1/upload-pdf` - Async PDF parsing and chunking
 - `POST /api/v1/tests/generate` - RAG-based LLM Quiz Generation
+- `POST /api/v1/tests/{test_id}/submit` - Submit test and evaluate score
 - `POST /api/v1/mastery/update` - BKT Mastery engine updates
+- `GET /api/v1/mastery/{student_id}` - Get student's overall mastery data
+- `GET /api/v1/struggle-data/{student_id}` - Detailed struggle topic metrics
+- `GET /api/v1/revision/{student_id}/plan` - Get SM-2 spaced repetition revision plan
+- *(Also includes Viva voice Q&A and Guardian access routes)*
 
 ---
 

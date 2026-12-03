@@ -21,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.auth_service import create_student_token
 from database.session import SessionLocal
 from database.models import (
     Student,
@@ -35,6 +36,10 @@ from app.services.revision_service import calculate_sm2
 
 client = TestClient(app)
 API = "/api/v1"
+
+
+def _auth_headers(student_id, email: str = "revision_test@example.com") -> dict:
+    return {"Authorization": f"Bearer {create_student_token(student_id, email)}"}
 
 
 @pytest.fixture
@@ -113,7 +118,7 @@ def _create_schedule(db, student_id, **overrides):
 # ------------------------------------------------------------------
 
 def test_revision_plan_returns_expected_shape_for_new_student(student):
-    resp = client.get(f"{API}/revision/{student}/plan")
+    resp = client.get(f"{API}/revision/{student}/plan", headers=_auth_headers(student))
     assert resp.status_code == 200
 
     body = resp.json()
@@ -134,18 +139,15 @@ def test_revision_plan_returns_expected_shape_for_new_student(student):
 # ------------------------------------------------------------------
 # POST /api/v1/revision/{student_id}/settings
 # ------------------------------------------------------------------
-# KNOWN ISSUE (c): update_revision_settings() returns the raw
-# StudentRevisionSettings ORM object and the route returns it directly,
-# same class of issue as /review below. Verifying via a direct DB query
-# rather than trusting resp.json() sidesteps that until it's confirmed
-# fixed or safe.
 
 def test_update_revision_settings_success(student):
     resp = client.post(
         f"{API}/revision/{student}/settings",
         json={"max_daily_minutes": 90},
+        headers=_auth_headers(student),
     )
     assert resp.status_code == 200
+    assert resp.json()["max_daily_minutes"] == 90
     db = SessionLocal()
     settings = db.query(StudentRevisionSettings).filter(
         StudentRevisionSettings.student_id == student
@@ -156,7 +158,12 @@ def test_update_revision_settings_success(student):
 
 
 def test_update_revision_settings_clamps_low(student):
-    client.post(f"{API}/revision/{student}/settings", json={"max_daily_minutes": 5})
+    resp = client.post(
+        f"{API}/revision/{student}/settings",
+        json={"max_daily_minutes": 5},
+        headers=_auth_headers(student),
+    )
+    assert resp.status_code == 200
     db = SessionLocal()
     settings = db.query(StudentRevisionSettings).filter(
         StudentRevisionSettings.student_id == student
@@ -166,7 +173,12 @@ def test_update_revision_settings_clamps_low(student):
 
 
 def test_update_revision_settings_clamps_high(student):
-    client.post(f"{API}/revision/{student}/settings", json={"max_daily_minutes": 500})
+    resp = client.post(
+        f"{API}/revision/{student}/settings",
+        json={"max_daily_minutes": 500},
+        headers=_auth_headers(student),
+    )
+    assert resp.status_code == 200
     db = SessionLocal()
     settings = db.query(StudentRevisionSettings).filter(
         StudentRevisionSettings.student_id == student
@@ -195,14 +207,10 @@ def test_review_schedule_success_updates_sm2_fields(student):
     resp = client.post(
         f"{API}/revision/{student}/review",
         json={"schedule_id": schedule_id, "quality_score": 5},
+        headers=_auth_headers(student),
     )
     print("DEBUG review response:", resp.status_code, resp.text)
 
-    # KNOWN ISSUE (a): record_topic_review() returns the raw
-    # RevisionSchedule ORM object and the route returns it directly —
-    # this may or may not serialize cleanly. If status_code isn't 200,
-    # that confirms the bug; update this assertion to reflect reality
-    # and flag it rather than silently loosening it.
     assert resp.status_code == 200
 
     db = SessionLocal()
@@ -229,6 +237,7 @@ def test_review_schedule_low_quality_resets_repetition(student):
     resp = client.post(
         f"{API}/revision/{student}/review",
         json={"schedule_id": schedule_id, "quality_score": 2},  # < 3 = fail
+        headers=_auth_headers(student),
     )
     print("DEBUG low-quality review response:", resp.status_code, resp.text)
     assert resp.status_code == 200
@@ -243,18 +252,86 @@ def test_review_schedule_low_quality_resets_repetition(student):
     assert updated.interval_days == 1
 
 
-def test_review_invalid_schedule_id_returns_current_status(student):
-    """
-    KNOWN ISSUE (b): record_topic_review() raises a plain ValueError for
-    a nonexistent schedule_id, which the route's `except Exception`
-    catches and re-raises as HTTPException(500) — not 404. This test
-    documents CURRENT behavior. If the route is fixed to return 404
-    (recommended, for consistency with /mastery/update's 404 handling),
-    update this assertion to expect 404 instead of 500.
-    """
+def test_review_invalid_schedule_id_returns_404(student):
+    """Unknown schedule_id returns 404 Not Found."""
     resp = client.post(
         f"{API}/revision/{student}/review",
         json={"schedule_id": str(uuid.uuid4()), "quality_score": 5},
+        headers=_auth_headers(student),
     )
     print("DEBUG invalid schedule_id response:", resp.status_code, resp.text)
-    assert resp.status_code == 500  # current behavior — see docstring
+    assert resp.status_code == 404
+
+
+# ============================================================
+# Regression: duplicate topics used to crash the plan (HTTP 500)
+# ============================================================
+
+def _add_mastery(db, student_id, subject, topic, score):
+    db.add(StudentMastery(
+        student_id=student_id, subject=subject, topic=topic,
+        correct_answers=1, total_questions=5, mastery_score=score,
+    ))
+
+
+def test_plan_survives_duplicate_topics(student):
+    """Same topic under blank / 'General' / differently cased subjects must not 500."""
+    headers = _auth_headers(student)
+    db = SessionLocal()
+    try:
+        _add_mastery(db, student, "General", "Dynamic Programming", 0.12)
+        _add_mastery(db, student, "general ", "dynamic  programming", 0.15)
+        _add_mastery(db, student, "", "Dynamic Programming", 0.2)
+        _add_mastery(db, student, "General", "Huffman Coding", 0.18)
+        db.commit()
+    finally:
+        db.close()
+
+    # call repeatedly - the crash happened on the second load
+    for _ in range(3):
+        resp = client.get(f"{API}/revision/{student}/plan", headers=headers)
+        assert resp.status_code == 200, resp.text
+
+    topics = [t["topic"].lower() for t in resp.json()["all_tasks"]]
+    assert topics.count("dynamic programming") == 1
+    assert "huffman coding" in topics
+
+
+def test_reviewed_task_comes_back_when_due(student):
+    """A COMPLETED task whose interval elapsed must be PENDING again."""
+    headers = _auth_headers(student)
+    db = SessionLocal()
+    try:
+        _add_mastery(db, student, "General", "Paging", 0.3)
+        db.commit()
+    finally:
+        db.close()
+
+    plan = client.get(f"{API}/revision/{student}/plan", headers=headers).json()
+    task = plan["today_tasks"][0]
+    client.post(
+        f"{API}/revision/{student}/review",
+        json={"schedule_id": task["schedule_id"], "quality_score": 5},
+        headers=headers,
+    )
+
+    after = client.get(f"{API}/revision/{student}/plan", headers=headers).json()
+    assert after["completed_today_count"] == 1
+    assert all(t["topic"] != "Paging" for t in after["today_tasks"])
+
+    db = SessionLocal()
+    try:
+        db.query(RevisionSchedule).filter(
+            RevisionSchedule.student_id == student
+        ).update({"next_review_date": date.today()})
+        db.commit()
+    finally:
+        db.close()
+
+    due = client.get(f"{API}/revision/{student}/plan", headers=headers).json()
+    assert any(t["topic"] == "Paging" for t in due["today_tasks"])
+
+
+def test_plan_unknown_student_is_404(student):
+    resp = client.get(f"{API}/revision/{uuid.uuid4()}/plan", headers=_auth_headers(student))
+    assert resp.status_code == 404

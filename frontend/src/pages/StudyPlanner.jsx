@@ -1,21 +1,15 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { FASTAPI_API_URL } from "../config";
+import { authFetch, clearStudentSession } from "../utils/authFetch";
 
-import { useEffect, useMemo, useState } from "react";
+const API_BASE_URL = FASTAPI_API_URL;
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api/v1";
+const DAILY_LIMIT_OPTIONS = [30, 45, 60, 90, 120, 180];
 
-const COLORS = {
-  background: "#0F172A",
-  primary: "#14B8A6",
-  secondary: "#102A35",
-  card: "#1E293B",
-  cardLight: "#172B3A",
-  border: "#334155",
-  text: "#F8FAFC",
-  muted: "#94A3B8",
-  orange: "#F97316",
-  tealLight: "#5EEAD4",
-};
+// ============================================================
+// HELPERS
+// ============================================================
 
 function getStudentId() {
   try {
@@ -33,37 +27,88 @@ function getStudentId() {
   }
 }
 
-function getToday() {
-  const date = new Date();
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
+// Local calendar date as YYYY-MM-DD (toISOString() would use UTC and
+// show the wrong day for students in e.g. India after midnight).
+function toDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
-function formatDate(dateString) {
-  if (!dateString) return "No date";
+function parseDateKey(key) {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
 
-  const date = new Date(dateString);
+function addDays(key, days) {
+  const date = parseDateKey(key);
+  date.setDate(date.getDate() + days);
+  return toDateKey(date);
+}
 
-  if (Number.isNaN(date.getTime())) return dateString;
-
-  return date.toLocaleDateString("en-IN", {
+function formatLongDate(key) {
+  const parsed = parseDateKey(key);
+  if (Number.isNaN(parsed.getTime())) return key;
+  return parsed.toLocaleDateString("en-IN", {
+    weekday: "short",
     day: "numeric",
     month: "short",
     year: "numeric",
   });
 }
 
-function getPriorityColor(priority) {
-  const value = String(priority || "").toLowerCase();
+function relativeDayLabel(key, todayKey) {
+  const diff = Math.round(
+    (parseDateKey(key) - parseDateKey(todayKey)) / 86400000
+  );
 
-  if (value === "high") return COLORS.orange;
-  if (value === "medium") return "#D97706";
-  if (value === "low") return COLORS.primary;
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  if (diff === -1) return "Yesterday";
+  if (diff > 1 && diff < 7) {
+    return parseDateKey(key).toLocaleDateString("en-IN", { weekday: "long" });
+  }
+  return formatLongDate(key);
+}
 
-  return "#64748B";
+function formatMinutes(total) {
+  const mins = Number(total) || 0;
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+const PRIORITY_STYLES = {
+  HIGH: {
+    label: "High Priority",
+    color: "#f87171",
+    bg: "rgba(239, 68, 68, 0.15)",
+    border: "rgba(239, 68, 68, 0.35)",
+    bar: "#ef4444",
+  },
+  MEDIUM: {
+    label: "Medium Priority",
+    color: "#fbbf24",
+    bg: "rgba(245, 158, 11, 0.15)",
+    border: "rgba(245, 158, 11, 0.35)",
+    bar: "#f59e0b",
+  },
+  LOW: {
+    label: "Low Priority",
+    color: "#38bdf8",
+    bg: "rgba(56, 189, 248, 0.15)",
+    border: "rgba(56, 189, 248, 0.35)",
+    bar: "#38bdf8",
+  },
+};
+
+function priorityStyle(priority) {
+  return (
+    PRIORITY_STYLES[String(priority || "").toUpperCase()] ||
+    PRIORITY_STYLES.LOW
+  );
 }
 
 function normalizeTask(task) {
@@ -71,715 +116,654 @@ function normalizeTask(task) {
     id: task.schedule_id,
     topic: task.topic || "Study Task",
     subject: task.subject || "General",
-    taskType: task.task_type || "Revision",
-    priority: task.priority || "LOW",
-    scheduledDate: task.scheduled_date || getToday(),
+    priority: String(task.priority || "LOW").toUpperCase(),
+    scheduledDate: String(task.scheduled_date || "").slice(0, 10),
     duration: Number(task.estimated_minutes || 15),
-    completed: String(task.status || "").toUpperCase() === "COMPLETED",
+    completed:
+      Boolean(task.completed_today) ||
+      String(task.status || "").toUpperCase() === "COMPLETED",
     struggleScore: Number(task.struggle_score || 0),
     repetition: Number(task.repetition || 0),
     easeFactor: Number(task.ease_factor || 2.5),
     intervalDays: Number(task.interval_days || 1),
-    lastReviewedAt: task.last_reviewed_at || null,
     status: task.status || "PENDING",
   };
 }
 
+// ============================================================
+// COMPONENT
+// ============================================================
+
 export default function StudyPlanner() {
-  const [selectedDate, setSelectedDate] = useState(getToday());
-  const [tasks, setTasks] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [completingTask, setCompletingTask] = useState(null);
-  const [error, setError] = useState("");
-  const [maxDailyMinutes, setMaxDailyMinutes] = useState(60);
-
+  const navigate = useNavigate();
   const studentId = getStudentId();
+  const todayKey = toDateKey(new Date());
 
-  const fetchTasks = async () => {
+  const [plan, setPlan] = useState({
+    todayTasks: [],
+    completedToday: [],
+    allTasks: [],
+  });
+  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [maxDailyMinutes, setMaxDailyMinutes] = useState(60);
+  const [loading, setLoading] = useState(Boolean(studentId));
+  const [error, setError] = useState(
+    studentId ? "" : "Student ID not found. Please log in again."
+  );
+  const [actionError, setActionError] = useState("");
+  const [busyTask, setBusyTask] = useState(null);
+  const [savingLimit, setSavingLimit] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+
+  // ------------------------------------------------------------
+  // LOAD PLAN
+  // ------------------------------------------------------------
+
+  const loadPlanData = useCallback(async (id) => {
+    const response = await authFetch(`${API_BASE_URL}/revision/${id}/plan`);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error("Revision plan API error:", response.status, errorText);
+
+      if (
+        response.status === 401 ||
+        response.status === 404 ||
+        response.status === 400
+      ) {
+        clearStudentSession();
+        window.location.href = "/login";
+        return null;
+      }
+
+      let detail = "";
+      try {
+        detail = JSON.parse(errorText)?.detail || "";
+      } catch {
+        /* not JSON */
+      }
+      const serverError = new Error(detail || `Server error ${response.status}`);
+      serverError.status = response.status;
+      throw serverError;
+    }
+
+    const data = await response.json();
+    return {
+      maxDailyMinutes:
+        data.max_daily_minutes !== undefined
+          ? Number(data.max_daily_minutes)
+          : null,
+      plan: {
+        todayTasks: (data.today_tasks || []).map(normalizeTask),
+        completedToday: (data.completed_today || []).map(normalizeTask),
+        allTasks: (data.all_tasks || []).map(normalizeTask),
+      },
+    };
+  }, []);
+
+  const fetchPlan = useCallback(async () => {
     if (!studentId) {
-      setError("Student ID not found. Please login again.");
+      setError("Student ID not found. Please log in again.");
       setLoading(false);
       return;
     }
 
+    setLoading(true);
+    setError("");
+
     try {
-      setLoading(true);
-      setError("");
-
-      const response = await fetch(
-        `${API_BASE_URL}/revision/${studentId}/plan`
-      );
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("Revision plan API error:", response.status, errorText);
-        throw new Error(`Failed to fetch revision plan: ${response.status}`);
+      const result = await loadPlanData(studentId);
+      if (!result) return;
+      if (result.maxDailyMinutes !== null) {
+        setMaxDailyMinutes(result.maxDailyMinutes);
       }
-
-      const data = await response.json();
-
-      if (data.max_daily_minutes !== undefined) {
-        setMaxDailyMinutes(Number(data.max_daily_minutes));
-      }
-
-      const allTasks = Array.isArray(data.all_tasks)
-        ? data.all_tasks
-        : [];
-
-      setTasks(allTasks.map(normalizeTask));
+      setPlan(result.plan);
     } catch (err) {
       console.error("Revision planner fetch error:", err);
+
       setError(
-        "Unable to load your study plan. Please make sure the backend is running."
+        err.status
+          ? `The server could not build your study plan (${String(
+              err.message
+            ).slice(0, 160)}). Check the FastAPI terminal for details.`
+          : `Cannot reach the backend at ${API_BASE_URL}. Make sure FastAPI is running (npm start).`
       );
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId, loadPlanData]);
 
   useEffect(() => {
-    fetchTasks();
-  }, [studentId]);
+    if (!studentId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await loadPlanData(studentId);
+        if (!result || cancelled) return;
+        if (result.maxDailyMinutes !== null) {
+          setMaxDailyMinutes(result.maxDailyMinutes);
+        }
+        setPlan(result.plan);
+        setError("");
+      } catch (err) {
+        console.error("Revision planner fetch error:", err);
+        if (!cancelled) {
+          setError(
+            err.status
+              ? `The server could not build your study plan (${String(
+                  err.message
+                ).slice(0, 160)}). Check the FastAPI terminal for details.`
+              : `Cannot reach the backend at ${API_BASE_URL}. Make sure FastAPI is running (npm start).`
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, loadPlanData]);
 
-  const selectedTasks = useMemo(
-    () =>
-      tasks.filter(
-        (task) => task.scheduledDate?.slice(0, 10) === selectedDate
-      ),
-    [tasks, selectedDate]
-  );
+  // ------------------------------------------------------------
+  // DERIVED DATA
+  // ------------------------------------------------------------
+
+  const dayTasks = useMemo(() => {
+    if (selectedDate === todayKey) {
+      return [...plan.todayTasks, ...plan.completedToday];
+    }
+    return plan.allTasks.filter((task) => task.scheduledDate === selectedDate);
+  }, [plan, selectedDate, todayKey]);
 
   const upcomingTasks = useMemo(
     () =>
-      tasks
-        .filter(
-          (task) =>
-            task.scheduledDate?.slice(0, 10) > selectedDate &&
-            !task.completed
-        )
-        .sort((a, b) =>
-          String(a.scheduledDate).localeCompare(String(b.scheduledDate))
-        )
-        .slice(0, 6),
-    [tasks, selectedDate]
+      plan.allTasks
+        .filter((task) => task.scheduledDate > todayKey)
+        .sort(
+          (a, b) =>
+            a.scheduledDate.localeCompare(b.scheduledDate) ||
+            b.struggleScore - a.struggleScore
+        ),
+    [plan, todayKey]
   );
 
-  const completedCount = selectedTasks.filter(
-    (task) => task.completed
-  ).length;
+  const upcomingByDate = useMemo(() => {
+    const groups = new Map();
+    upcomingTasks.forEach((task) => {
+      if (!groups.has(task.scheduledDate)) groups.set(task.scheduledDate, []);
+      groups.get(task.scheduledDate).push(task);
+    });
+    return [...groups.entries()];
+  }, [upcomingTasks]);
 
-  const pendingCount = selectedTasks.length - completedCount;
+  const weekStrip = useMemo(() => {
+    return Array.from({ length: 7 }, (_, i) => {
+      const key = addDays(todayKey, i);
+      const tasks =
+        key === todayKey
+          ? plan.todayTasks
+          : plan.allTasks.filter((task) => task.scheduledDate === key);
+      return {
+        key,
+        count: tasks.length,
+        minutes: tasks.reduce((sum, task) => sum + task.duration, 0),
+      };
+    });
+  }, [plan, todayKey]);
 
-  const totalDuration = selectedTasks.reduce(
-    (total, task) => total + Number(task.duration || 0),
+  const completedCount = dayTasks.filter((task) => task.completed).length;
+  const pendingTasks = dayTasks.filter((task) => !task.completed);
+  const pendingMinutes = pendingTasks.reduce(
+    (sum, task) => sum + task.duration,
     0
   );
+  const completionPct = dayTasks.length
+    ? Math.round((completedCount / dayTasks.length) * 100)
+    : 0;
+  const loadPct = Math.min(
+    100,
+    Math.round((pendingMinutes / Math.max(1, maxDailyMinutes)) * 100)
+  );
+  const hasAnyTasks = plan.allTasks.length > 0;
 
-  const completionPercentage =
-    selectedTasks.length > 0
-      ? Math.round((completedCount / selectedTasks.length) * 100)
-      : 0;
+  // ------------------------------------------------------------
+  // ACTIONS
+  // ------------------------------------------------------------
 
-  const completeTask = async (scheduleId) => {
-    if (!scheduleId) {
-      setError("Revision schedule ID is missing.");
-      return;
-    }
-
-    if (!studentId) {
-      setError("Student ID not found. Please login again.");
-      return;
-    }
+  const reviewTask = async (task, qualityScore = 5) => {
+    if (!task?.id || !studentId) return;
+    setBusyTask(task.id);
+    setActionError("");
 
     try {
-      setCompletingTask(scheduleId);
-      setError("");
-
-      const response = await fetch(
+      const response = await authFetch(
         `${API_BASE_URL}/revision/${studentId}/review`,
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            schedule_id: scheduleId,
-            quality_score: 5,
+            schedule_id: task.id,
+            quality_score: qualityScore,
           }),
         }
       );
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error("Review API error:", response.status, errorText);
-        throw new Error(`Failed to complete task: ${response.status}`);
+        console.error(
+          "Review API error:",
+          response.status,
+          await response.text()
+        );
+        throw new Error(`Failed to save review (${response.status})`);
       }
 
-      await fetchTasks();
+      await fetchPlan();
     } catch (err) {
       console.error("Complete revision error:", err);
-      setError("Unable to complete this revision task. Please try again.");
+      setActionError("Unable to save this review. Please try again.");
     } finally {
-      setCompletingTask(null);
+      setBusyTask(null);
     }
   };
 
-  const styles = `
-    .sp-page {
-      min-height: 100vh;
-      background: ${COLORS.background};
-      color: ${COLORS.text};
-      padding: 35px 15px;
-    }
+  const changeDailyLimit = async (nextLimit) => {
+    const parsed = Number(nextLimit);
+    if (!Number.isFinite(parsed) || parsed <= 0 || !studentId) return;
 
-    .sp-page h1,
-    .sp-page h2,
-    .sp-page h4,
-    .sp-page h5 {
-      color: ${COLORS.text};
-    }
+    const previous = maxDailyMinutes;
+    setMaxDailyMinutes(parsed);
+    setSavingLimit(true);
+    setActionError("");
 
-    .sp-subtitle {
-      color: ${COLORS.muted};
-      line-height: 1.6;
-    }
+    try {
+      const response = await authFetch(
+        `${API_BASE_URL}/revision/${studentId}/settings`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ max_daily_minutes: parsed }),
+        }
+      );
 
-    .sp-date-input {
-      background: ${COLORS.card} !important;
-      color: ${COLORS.text} !important;
-      border: 1px solid ${COLORS.border} !important;
-      border-radius: 10px !important;
-      padding: 10px 13px !important;
-      color-scheme: dark;
-    }
-
-    .sp-date-input:focus {
-      border-color: ${COLORS.primary} !important;
-      box-shadow: 0 0 0 3px rgba(20,184,166,.15) !important;
-    }
-
-    .sp-stat-card {
-      height: 100%;
-      padding: 22px;
-      background: linear-gradient(145deg, ${COLORS.card}, ${COLORS.secondary});
-      border: 1px solid ${COLORS.border};
-      border-radius: 17px;
-      transition: all .25s ease;
-    }
-
-    .sp-stat-card:hover {
-      transform: translateY(-5px);
-      border-color: ${COLORS.primary};
-      box-shadow: 0 10px 25px rgba(20,184,166,.12);
-    }
-
-    .sp-stat-label {
-      color: ${COLORS.muted};
-      font-size: 14px;
-      margin-bottom: 10px;
-    }
-
-    .sp-stat-value {
-      font-size: 30px;
-      font-weight: 750;
-    }
-
-    .sp-stat-icon {
-      font-size: 23px;
-      margin-bottom: 10px;
-    }
-
-    .sp-panel {
-      background: ${COLORS.card};
-      border: 1px solid ${COLORS.border};
-      border-radius: 18px;
-      overflow: hidden;
-    }
-
-    .sp-panel-header {
-      padding: 21px 24px;
-      background: linear-gradient(110deg, ${COLORS.secondary}, ${COLORS.card});
-      border-bottom: 1px solid ${COLORS.border};
-    }
-
-    .sp-panel-header small {
-      color: ${COLORS.tealLight};
-    }
-
-    .sp-task {
-      background: ${COLORS.cardLight};
-      border: 1px solid ${COLORS.border};
-      border-radius: 15px;
-      padding: 20px;
-      transition: all .25s ease;
-    }
-
-    .sp-task:hover {
-      border-color: ${COLORS.primary};
-      transform: translateY(-3px);
-      box-shadow: 0 8px 22px rgba(20,184,166,.10);
-    }
-
-    .sp-task.completed {
-      border-color: rgba(20,184,166,.65);
-      background: rgba(20,184,166,.07);
-    }
-
-    .sp-topic {
-      font-weight: 700;
-      color: ${COLORS.text};
-      margin-bottom: 9px;
-    }
-
-    .sp-meta {
-      color: ${COLORS.muted};
-      font-size: 13px;
-    }
-
-    .sp-tag {
-      display: inline-flex;
-      align-items: center;
-      padding: 6px 11px;
-      border-radius: 30px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: .2px;
-      color: white;
-    }
-
-    .sp-progress {
-      height: 11px;
-      background: #0F2933;
-      border-radius: 20px;
-      overflow: hidden;
-    }
-
-    .sp-progress-bar {
-      height: 100%;
-      border-radius: 20px;
-      background: linear-gradient(90deg, ${COLORS.primary}, ${COLORS.tealLight});
-      transition: width .4s ease;
-    }
-
-    .sp-btn {
-      border: none;
-      border-radius: 30px;
-      padding: 10px 22px;
-      font-weight: 700;
-      color: #062B29;
-      background: linear-gradient(110deg, ${COLORS.primary}, ${COLORS.tealLight});
-      transition: all .25s ease;
-    }
-
-    .sp-btn:hover {
-      background: linear-gradient(110deg, ${COLORS.orange}, #FB923C);
-      color: white;
-      transform: translateY(-2px);
-      box-shadow: 0 6px 18px rgba(249,115,22,.22);
-    }
-
-    .sp-btn:disabled {
-      opacity: .6;
-      cursor: not-allowed;
-      transform: none;
-    }
-
-    .sp-refresh-btn {
-      background: ${COLORS.secondary};
-      color: ${COLORS.tealLight};
-      border: 1px solid ${COLORS.primary};
-    }
-
-    .sp-refresh-btn:hover {
-      background: ${COLORS.orange};
-      color: white;
-      border-color: ${COLORS.orange};
-    }
-
-    .sp-completed {
-      display: inline-block;
-      padding: 9px 16px;
-      border-radius: 30px;
-      background: rgba(20,184,166,.16);
-      color: ${COLORS.tealLight};
-      border: 1px solid rgba(20,184,166,.4);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
-    .sp-empty {
-      padding: 35px 15px;
-      text-align: center;
-      color: ${COLORS.muted};
-    }
-
-    .sp-error {
-      padding: 14px 18px;
-      background: rgba(249,115,22,.10);
-      color: #FDBA74;
-      border: 1px solid rgba(249,115,22,.4);
-      border-radius: 12px;
-    }
-
-    .sp-loader {
-      color: ${COLORS.primary};
-    }
-
-    @media (max-width: 768px) {
-      .sp-page {
-        padding: 22px 12px;
+      if (!response.ok) {
+        console.error(
+          "Settings API error:",
+          response.status,
+          await response.text()
+        );
+        throw new Error(`Failed to update daily limit (${response.status})`);
       }
 
-      .sp-stat-value {
-        font-size: 25px;
-      }
-
-      .sp-panel-header {
-        padding: 18px;
-      }
-
-      .sp-task {
-        padding: 16px;
-      }
+      await fetchPlan();
+    } catch (err) {
+      console.error("Update daily limit error:", err);
+      setMaxDailyMinutes(previous);
+      setActionError("Unable to update daily study limit. Please try again.");
+    } finally {
+      setSavingLimit(false);
     }
-
-    @media (prefers-reduced-motion: reduce) {
-      .sp-stat-card,
-      .sp-task,
-      .sp-btn,
-      .sp-progress-bar {
-        transition: none;
-      }
-    }
-  `;
+  };
 
   return (
-    <div className="sp-page">
-      <style>{styles}</style>
+    <div className="sp-root">
+      <style>{`
+        .sp-root {
+          min-height: 100vh;
+          background: #0F172A;
+          color: #F8FAFC;
+          padding: 32px 16px 56px;
+        }
 
-      <div className="container">
+        .sp-inner {
+          max-width: 1120px;
+          margin: 0 auto;
+        }
 
-        {/* PAGE HEADER */}
-        <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4">
+        .sp-card {
+          background: #1E293B;
+          border: 1px solid #334155;
+          border-radius: 16px;
+          padding: 20px;
+        }
+
+        .sp-strip {
+          display: grid;
+          grid-template-columns: repeat(7, minmax(0, 1fr));
+          gap: 8px;
+        }
+
+        .sp-day-btn {
+          background: #0F172A;
+          border: 1px solid #334155;
+          border-radius: 12px;
+          padding: 10px 8px;
+          color: #CBD5E1;
+          text-align: center;
+          cursor: pointer;
+          transition: all 0.2s ease;
+        }
+
+        .sp-day-btn:hover {
+          border-color: #14B8A6;
+        }
+
+        .sp-day-btn.active {
+          background: rgba(20, 184, 166, 0.16);
+          border-color: #14B8A6;
+          color: #FFFFFF;
+        }
+
+        .sp-progress-track {
+          height: 8px;
+          background: #0F172A;
+          border-radius: 999px;
+          overflow: hidden;
+        }
+
+        .sp-progress-fill {
+          height: 100%;
+          background: linear-gradient(90deg, #14B8A6, #5EEAD4);
+          border-radius: 999px;
+          transition: width 0.35s ease;
+        }
+
+        .sp-task-row {
+          background: #0F172A;
+          border: 1px solid #334155;
+          border-radius: 14px;
+          padding: 16px 18px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+        }
+
+        @media (max-width: 768px) {
+          .sp-strip {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+          .sp-task-row {
+            flex-direction: column;
+            align-items: flex-start;
+          }
+        }
+      `}</style>
+
+      <div className="sp-inner">
+        {/* HEADER */}
+        <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
           <div>
-            <h1 className="fw-bold mb-2">
-              📚 Study Planner
-            </h1>
-
-            <p className="sp-subtitle mb-0">
-              Your personalized revision plan, generated from your
-              learning progress and struggles.
+            <h1 className="fw-bold mb-1">SM-2 Study Planner</h1>
+            <p className="text-secondary mb-0">
+              Spaced-repetition schedule tuned to your mastery deficits and
+              daily time limit.
             </p>
           </div>
 
-          <div className="mt-3 mt-md-0">
-            <label className="form-label sp-subtitle mb-1">
-              Select Date
-            </label>
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-info"
+              onClick={() => setShowInfo((prev) => !prev)}
+            >
+              {showInfo ? "Hide SM-2 Info" : "How SM-2 Works"}
+            </button>
 
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="form-control sp-date-input"
-            />
+            <select
+              aria-label="Daily study limit in minutes"
+              className="form-select form-select-sm bg-dark text-light border-secondary"
+              style={{ width: "auto" }}
+              value={maxDailyMinutes}
+              disabled={savingLimit || loading || !studentId}
+              onChange={(e) => changeDailyLimit(e.target.value)}
+            >
+              {DAILY_LIMIT_OPTIONS.map((mins) => (
+                <option key={mins} value={mins}>
+                  {mins} min / day
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={fetchPlan}
+              disabled={loading || !studentId}
+            >
+              {loading ? "Syncing..." : "Refresh"}
+            </button>
           </div>
         </div>
 
-        {/* ERROR */}
+        {showInfo && (
+          <div className="sp-card mb-4 small text-secondary">
+            <strong className="text-light">SM-2 Scheduling:</strong> Topics with
+            higher struggle scores and decaying recall are prioritized up to your
+            daily minute budget. Completing a review updates its ease factor and
+            schedules the next interval.
+          </div>
+        )}
+
         {error && (
-          <div className="sp-error mb-4">
-            ⚠️ {error}
+          <div className="alert alert-danger d-flex justify-content-between align-items-center gap-3">
+            <span>{error}</span>
+            {studentId && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-light"
+                onClick={fetchPlan}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 
-        {/* STATISTICS */}
-        <div className="row g-3 mb-4">
-          <div className="col-6 col-lg-3">
-            <div className="sp-stat-card">
-              <div className="sp-stat-icon">📋</div>
-              <div className="sp-stat-label">Total Tasks</div>
-              <div className="sp-stat-value">{selectedTasks.length}</div>
-            </div>
-          </div>
-
-          <div className="col-6 col-lg-3">
-            <div className="sp-stat-card">
-              <div className="sp-stat-icon">✅</div>
-              <div className="sp-stat-label">Completed</div>
-              <div className="sp-stat-value" style={{ color: COLORS.primary }}>
-                {completedCount}
-              </div>
-            </div>
-          </div>
-
-          <div className="col-6 col-lg-3">
-            <div className="sp-stat-card">
-              <div className="sp-stat-icon">⏳</div>
-              <div className="sp-stat-label">Pending</div>
-              <div className="sp-stat-value" style={{ color: COLORS.orange }}>
-                {pendingCount}
-              </div>
-            </div>
-          </div>
-
-          <div className="col-6 col-lg-3">
-            <div className="sp-stat-card">
-              <div className="sp-stat-icon">⏱️</div>
-              <div className="sp-stat-label">Study Time</div>
-              <div className="sp-stat-value">
-                {totalDuration}
-                <span style={{ fontSize: 15 }}> min</span>
-              </div>
-              <small className="sp-subtitle">
-                Daily limit: {maxDailyMinutes} min
-              </small>
-            </div>
-          </div>
-        </div>
-
-        {/* DAILY PROGRESS */}
-        {!loading && selectedTasks.length > 0 && (
-          <div className="sp-panel p-4 mb-4">
-            <div className="d-flex justify-content-between align-items-center mb-3">
-              <div>
-                <h5 className="fw-bold mb-1">📈 Daily Progress</h5>
-                <small className="sp-subtitle">
-                  Your revision completion
-                </small>
-              </div>
-
-              <h4 className="fw-bold mb-0" style={{ color: COLORS.tealLight }}>
-                {completionPercentage}%
-              </h4>
-            </div>
-
-            <div className="sp-progress">
-              <div
-                className="sp-progress-bar"
-                style={{ width: `${completionPercentage}%` }}
-              />
-            </div>
+        {actionError && (
+          <div className="alert alert-warning" role="alert">
+            {actionError}
           </div>
         )}
 
-        {/* SELECTED DATE SCHEDULE */}
-        <div className="sp-panel mb-4">
-          <div className="sp-panel-header">
-            <h4 className="fw-bold mb-1">
-              📅 Schedule for {formatDate(selectedDate)}
-            </h4>
-            <small>
-              Dynamically generated from your revision plan
-            </small>
+        {loading ? (
+          <div className="sp-card text-center py-5 text-secondary">
+            <div className="spinner-border text-info mb-3" role="status" />
+            <div>Loading your SM-2 study plan...</div>
           </div>
-
-          <div className="p-3 p-md-4">
-            {loading ? (
-              <div className="sp-empty">
-                <div
-                  className="spinner-border sp-loader"
-                  role="status"
-                />
-                <p className="mt-3 mb-0">
-                  Loading your study plan...
-                </p>
+        ) : (
+          <>
+            {/* 7-DAY STRIP */}
+            <div className="sp-card mb-4">
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <span className="fw-semibold">7-Day Schedule</span>
+                <span className="small text-secondary">
+                  {formatLongDate(selectedDate)}
+                </span>
               </div>
-            ) : selectedTasks.length === 0 ? (
-              <div className="sp-empty">
-                <div style={{ fontSize: 45 }}>📖</div>
-                <h5 className="mt-3">No tasks scheduled</h5>
-                <p className="mb-0">
-                  There are no revision tasks for this date.
-                </p>
-              </div>
-            ) : (
-              <div className="d-flex flex-column gap-3">
-                {selectedTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className={`sp-task ${task.completed ? "completed" : ""}`}
-                  >
-                    <div className="row align-items-center">
-                      <div className="col-md-8">
-                        <div className="d-flex gap-3 align-items-start">
-                          <div style={{ fontSize: 29 }}>🔄</div>
 
-                          <div className="flex-grow-1">
-                            <h5
-                              className="sp-topic"
+              <div className="sp-strip">
+                {weekStrip.map((day) => {
+                  const isActive = day.key === selectedDate;
+                  return (
+                    <button
+                      key={day.key}
+                      type="button"
+                      className={`sp-day-btn ${isActive ? "active" : ""}`}
+                      onClick={() => setSelectedDate(day.key)}
+                    >
+                      <div className="small fw-bold">
+                        {relativeDayLabel(day.key, todayKey)}
+                      </div>
+                      <div className="small text-secondary mt-1">
+                        {day.count} {day.count === 1 ? "task" : "tasks"} •{" "}
+                        {formatMinutes(day.minutes)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* SUMMARY METRICS */}
+            <div className="row g-3 mb-4">
+              <div className="col-md-6">
+                <div className="sp-card h-100">
+                  <div className="d-flex justify-content-between small text-secondary mb-2">
+                    <span>Day Completion</span>
+                    <strong className="text-info">{completionPct}%</strong>
+                  </div>
+                  <div className="sp-progress-track mb-2">
+                    <div
+                      className="sp-progress-fill"
+                      style={{ width: `${completionPct}%` }}
+                    />
+                  </div>
+                  <div className="small text-secondary">
+                    {completedCount} of {dayTasks.length} tasks completed
+                  </div>
+                </div>
+              </div>
+
+              <div className="col-md-6">
+                <div className="sp-card h-100">
+                  <div className="d-flex justify-content-between small text-secondary mb-2">
+                    <span>Pending Workload</span>
+                    <strong className="text-warning">
+                      {formatMinutes(pendingMinutes)} /{" "}
+                      {formatMinutes(maxDailyMinutes)}
+                    </strong>
+                  </div>
+                  <div className="sp-progress-track mb-2">
+                    <div
+                      className="sp-progress-fill"
+                      style={{ width: `${loadPct}%` }}
+                    />
+                  </div>
+                  <div className="small text-secondary">
+                    {loadPct}% of daily study limit
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* SELECTED DAY TASKS */}
+            <div className="sp-card mb-4">
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <h2 className="h5 mb-0 fw-bold">
+                  {relativeDayLabel(selectedDate, todayKey)}&apos;s Tasks
+                </h2>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary text-light"
+                  onClick={() => navigate("/test")}
+                >
+                  Practice Test
+                </button>
+              </div>
+
+              {dayTasks.length === 0 ? (
+                <div className="text-center py-4 text-secondary">
+                  {hasAnyTasks
+                    ? "No revision tasks scheduled for this date."
+                    : "No revision tasks yet. Complete a quiz or upload study material to generate tasks."}
+                </div>
+              ) : (
+                <div className="d-flex flex-column gap-3">
+                  {dayTasks.map((task) => {
+                    const badge = priorityStyle(task.priority);
+                    const isBusy = busyTask === task.id;
+                    return (
+                      <div key={task.id} className="sp-task-row">
+                        <div>
+                          <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
+                            <span className="fw-bold">{task.topic}</span>
+                            <span className="badge bg-dark border border-secondary text-light">
+                              {task.subject}
+                            </span>
+                            <span
+                              className="badge"
                               style={{
-                                textDecoration: task.completed
-                                  ? "line-through"
-                                  : "none",
-                                opacity: task.completed ? 0.7 : 1,
+                                color: badge.color,
+                                backgroundColor: badge.bg,
+                                border: `1px solid ${badge.border}`,
                               }}
                             >
-                              {task.topic}
-                            </h5>
-
-                            <div className="sp-meta mb-3">
-                              📘 {task.subject}
-                            </div>
-
-                            <div className="d-flex flex-wrap gap-2">
-                              <span
-                                className="sp-tag"
-                                style={{ background: COLORS.primary, color: "#062B29" }}
-                              >
-                                🔄 {task.taskType}
-                              </span>
-
-                              <span
-                                className="sp-tag"
-                                style={{ background: getPriorityColor(task.priority) }}
-                              >
-                                {task.priority} Priority
-                              </span>
-
-                              <span
-                                className="sp-tag"
-                                style={{ background: COLORS.secondary, color: COLORS.tealLight }}
-                              >
-                                ⏱ {task.duration} min
-                              </span>
-                            </div>
-
-                            <div className="sp-meta mt-3">
-                              Revisions: {task.repetition}
-                              {" • "}
-                              Interval: {task.intervalDays} day
-                              {task.intervalDays !== 1 ? "s" : ""}
-                              {" • "}
-                              Ease: {task.easeFactor}
-                            </div>
-
-                            {task.struggleScore > 0 && (
-                              <div
-                                className="small mt-2"
-                                style={{ color: "#FDBA74" }}
-                              >
-                                📊 Struggle Score: {task.struggleScore.toFixed(2)}
-                              </div>
-                            )}
+                              {badge.label}
+                            </span>
+                          </div>
+                          <div className="small text-secondary">
+                            Est. {formatMinutes(task.duration)} • Interval:{" "}
+                            {task.intervalDays}d • Ease:{" "}
+                            {task.easeFactor.toFixed(2)} • Struggle:{" "}
+                            {task.struggleScore.toFixed(2)}
                           </div>
                         </div>
-                      </div>
 
-                      <div className="col-md-4 text-md-end mt-3 mt-md-0">
-                        {task.completed ? (
-                          <span className="sp-completed">
-                            ✓ Completed
-                          </span>
-                        ) : (
-                          <button
-                            className="sp-btn"
-                            onClick={() => completeTask(task.id)}
-                            disabled={completingTask === task.id}
+                        <div className="d-flex gap-2 flex-shrink-0">
+                          {task.completed ? (
+                            <span className="badge bg-success px-3 py-2">
+                              Completed
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-success"
+                              disabled={isBusy}
+                              onClick={() => reviewTask(task, 5)}
+                            >
+                              {isBusy ? "Saving..." : "Mark Reviewed"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* UPCOMING SCHEDULE */}
+            {upcomingByDate.length > 0 && (
+              <div className="sp-card">
+                <h2 className="h5 mb-3 fw-bold">Upcoming Reviews</h2>
+                <div className="d-flex flex-column gap-3">
+                  {upcomingByDate.map(([dateKey, items]) => (
+                    <div
+                      key={dateKey}
+                      className="p-3 rounded-3"
+                      style={{
+                        background: "#0F172A",
+                        border: "1px solid #334155",
+                      }}
+                    >
+                      <div className="d-flex justify-content-between align-items-center mb-2">
+                        <strong className="text-info">
+                          {relativeDayLabel(dateKey, todayKey)} (
+                          {formatLongDate(dateKey)})
+                        </strong>
+                        <span className="small text-secondary">
+                          {items.length}{" "}
+                          {items.length === 1 ? "topic" : "topics"}
+                        </span>
+                      </div>
+                      <div className="d-flex flex-wrap gap-2">
+                        {items.map((item) => (
+                          <span
+                            key={item.id}
+                            className="badge bg-dark border border-secondary text-light px-3 py-2"
                           >
-                            {completingTask === task.id
-                              ? "Updating..."
-                              : "✓ Complete"}
-                          </button>
-                        )}
+                            {item.topic} ({formatMinutes(item.duration)})
+                          </span>
+                        ))}
                       </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
-          </div>
-        </div>
-
-        {/* UPCOMING REVISION */}
-        <div className="sp-panel">
-          <div className="sp-panel-header">
-            <h4 className="fw-bold mb-1">
-              🔄 Upcoming Revision
-            </h4>
-            <small>
-              Next revision tasks calculated by SM-2
-            </small>
-          </div>
-
-          <div className="p-3 p-md-4">
-            {upcomingTasks.length === 0 ? (
-              <div className="sp-empty">
-                <div style={{ fontSize: 40 }}>📚</div>
-                <p className="mt-2 mb-0">
-                  No upcoming revision tasks.
-                </p>
-              </div>
-            ) : (
-              <div className="row g-3">
-                {upcomingTasks.map((task) => (
-                  <div className="col-md-6" key={task.id}>
-                    <div className="sp-task h-100">
-                      <div className="d-flex justify-content-between gap-3">
-                        <div>
-                          <h5 className="sp-topic">
-                            {task.topic}
-                          </h5>
-
-                          <p className="sp-meta mb-2">
-                            📘 {task.subject}
-                          </p>
-
-                          <p className="sp-meta mb-3">
-                            📅 {formatDate(task.scheduledDate)}
-                          </p>
-
-                          <div className="d-flex flex-wrap gap-2">
-                            <span
-                              className="sp-tag"
-                              style={{ background: COLORS.primary, color: "#062B29" }}
-                            >
-                              🔄 {task.taskType}
-                            </span>
-
-                            <span
-                              className="sp-tag"
-                              style={{ background: getPriorityColor(task.priority) }}
-                            >
-                              {task.priority}
-                            </span>
-
-                            <span
-                              className="sp-tag"
-                              style={{ background: COLORS.secondary, color: COLORS.tealLight }}
-                            >
-                              ⏱ {task.duration} min
-                            </span>
-                          </div>
-
-                          <div className="sp-meta mt-3">
-                            🔁 Repetition: {task.repetition}
-                            {" • "}
-                            Every {task.intervalDays} day
-                            {task.intervalDays !== 1 ? "s" : ""}
-                          </div>
-                        </div>
-
-                        <div style={{ fontSize: 27 }}>📚</div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* REFRESH */}
-        <div className="text-center mt-4">
-          <button
-            className="sp-btn sp-refresh-btn"
-            onClick={fetchTasks}
-            disabled={loading}
-          >
-            {loading ? "Loading..." : "🔄 Refresh Planner"}
-          </button>
-        </div>
+          </>
+        )}
       </div>
     </div>
   );

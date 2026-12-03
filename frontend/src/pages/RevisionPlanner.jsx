@@ -1,5 +1,4 @@
-
-import React, { useState, useEffect, useContext, useCallback } from "react";
+import React, { useState, useEffect, useContext, useCallback, useRef } from "react";
 import { AuthContext } from "../context/AuthContext";
 import { Link } from "react-router-dom";
 
@@ -35,6 +34,16 @@ export default function RevisionPlanner() {
 
   const [maxMinutes, setMaxMinutes] = useState(60);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  const closeModalTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeModalTimerRef.current) {
+        window.clearTimeout(closeModalTimerRef.current);
+      }
+    };
+  }, []);
 
   // FETCH REVISION PLAN
   const fetchRevisionPlan = useCallback(async () => {
@@ -186,9 +195,13 @@ export default function RevisionPlanner() {
 
       await fetchRevisionPlan();
 
-      setTimeout(() => {
+      if (closeModalTimerRef.current) {
+        window.clearTimeout(closeModalTimerRef.current);
+      }
+      closeModalTimerRef.current = window.setTimeout(() => {
         setSelectedTask(null);
         setReviewSuccess("");
+        closeModalTimerRef.current = null;
       }, 1200);
     } catch (err) {
       console.error("Error completing review:", err);
@@ -912,11 +925,9 @@ export default function RevisionPlanner() {
 
       <div className="rp-root">
         <div className="container">
-
           {/* HEADER */}
           <div className="rp-header mb-4">
             <div className="row align-items-center g-4">
-
               <div className="col-lg-7">
                 <div className="d-flex flex-wrap align-items-center gap-3 mb-3">
                   <span className="rp-tag">
@@ -930,21 +941,17 @@ export default function RevisionPlanner() {
                   </span>
                 </div>
 
-                <h1 className="rp-heading mb-2">
-                  Smart Revision Planner
-                </h1>
+                <h1 className="rp-heading mb-2">Smart Revision Planner</h1>
 
                 <p className="rp-description mb-0">
-                  Turn your struggling topics into daily,
-                  SM-2 balanced revision tasks. Improve
-                  your memory with smarter revision and
-                  a balanced study schedule.
+                  Turn your struggling topics into daily, SM-2 balanced revision
+                  tasks. Improve your memory with smarter revision and a balanced
+                  study schedule.
                 </p>
               </div>
 
               <div className="col-lg-5">
                 <div className="rp-workload">
-
                   <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
                     <span className="rp-muted small fw-semibold">
                       Daily Target Workload
@@ -963,9 +970,7 @@ export default function RevisionPlanner() {
                   </div>
 
                   <div className="d-flex justify-content-between align-items-center gap-2 mt-3">
-                    <label className="rp-muted small">
-                      Daily Study Limit
-                    </label>
+                    <label className="rp-muted small">Daily Study Limit</label>
 
                     <select
                       className="form-select form-select-sm rp-select"
@@ -1004,17 +1009,18 @@ export default function RevisionPlanner() {
           {/* TABS */}
           <div className="rp-tabs">
             <div className="rp-tab-list">
-
               <button
                 className={`rp-tab ${activeTab === "today" ? "active" : ""}`}
                 onClick={() => setActiveTab("today")}
               >
                 <i className="bi bi-calendar-event me-2" />
-                Today's Tasks ({todayTasks.length})
+                Today&apos;s Tasks ({todayTasks.length})
               </button>
 
               <button
-                className={`rp-tab ${activeTab === "completed" ? "active" : ""}`}
+                className={`rp-tab ${
+                  activeTab === "completed" ? "active" : ""
+                }`}
                 onClick={() => setActiveTab("completed")}
               >
                 <i className="bi bi-check-all me-2" />
@@ -1022,13 +1028,14 @@ export default function RevisionPlanner() {
               </button>
 
               <button
-                className={`rp-tab ${activeTab === "upcoming" ? "active" : ""}`}
+                className={`rp-tab ${
+                  activeTab === "upcoming" ? "active" : ""
+                }`}
                 onClick={() => setActiveTab("upcoming")}
               >
                 <i className="bi bi-clock-history me-2" />
                 Upcoming Reviews ({upcomingTasks.length})
               </button>
-
             </div>
 
             <button
@@ -1036,7 +1043,11 @@ export default function RevisionPlanner() {
               onClick={fetchRevisionPlan}
               disabled={loading}
             >
-              <i className={`bi bi-arrow-repeat me-2 ${loading ? "rp-spin-icon" : ""}`} />
+              <i
+                className={`bi bi-arrow-repeat me-2 ${
+                  loading ? "rp-spin-icon" : ""
+                }`}
+              />
               {loading ? "Syncing..." : "Sync & Rebalance"}
             </button>
           </div>
@@ -1054,7 +1065,6 @@ export default function RevisionPlanner() {
             </div>
           ) : !error && planData ? (
             <div>
-
               {/* TODAY'S TASKS */}
               {activeTab === "today" && (
                 <div>
@@ -1067,9 +1077,8 @@ export default function RevisionPlanner() {
                       <h3>All Done For Today!</h3>
 
                       <p>
-                        You have completed all scheduled
-                        revision tasks for today. Great job!
-                        Keep your learning momentum going.
+                        You have completed all scheduled revision tasks for
+                        today. Great job! Keep your learning momentum going.
                       </p>
 
                       <Link to="/test" className="rp-secondary-button">
@@ -1102,19 +1111,18 @@ export default function RevisionPlanner() {
                                 {getPriorityBadge(task.priority)}
                               </div>
 
-                              <h4 className="rp-topic mb-4">
-                                {task.topic}
-                              </h4>
+                              <h4 className="rp-topic mb-4">{task.topic}</h4>
 
                               <div className="rp-stats mb-3">
                                 <div className="row text-center g-0">
-
                                   <div className="col-4 border-end border-secondary">
                                     <span className="rp-stat-label">
                                       Struggle
                                     </span>
                                     <span className="rp-stat-value rp-orange">
-                                      {Number(task.struggle_score || 0).toFixed(2)}
+                                      {Number(
+                                        task.struggle_score || 0
+                                      ).toFixed(2)}
                                     </span>
                                   </div>
 
@@ -1136,7 +1144,6 @@ export default function RevisionPlanner() {
                                       {task.ease_factor || 2.5}
                                     </span>
                                   </div>
-
                                 </div>
                               </div>
                             </div>
@@ -1159,55 +1166,45 @@ export default function RevisionPlanner() {
                 </div>
               )}
 
-              {/* COMPLETED TASKS */}
+              {/* COMPLETED TODAY */}
               {activeTab === "completed" && (
                 <div>
                   {completedTasks.length === 0 ? (
                     <div className="rp-empty">
                       <div className="rp-empty-icon">
-                        <i className="bi bi-journal-bookmark" />
+                        <i className="bi bi-journal-check" />
                       </div>
-
-                      <h3>No Completed Tasks Yet</h3>
-
+                      <h3>No Reviews Completed Yet</h3>
                       <p>
-                        Select a task from Today's Tasks and
-                        complete your first revision session.
+                        Complete an SM-2 review from Today&apos;s Tasks to see
+                        your progress here.
                       </p>
-
-                      <button
-                        className="rp-action-button mx-auto"
-                        style={{ maxWidth: "220px" }}
-                        onClick={() => setActiveTab("today")}
-                      >
-                        View Today's Tasks
-                      </button>
                     </div>
                   ) : (
-                    <div className="row g-3">
+                    <div className="row g-4">
                       {completedTasks.map((task) => (
                         <div
                           key={task.schedule_id}
                           className="col-md-6 col-lg-4"
                         >
                           <div className="rp-completed-card">
-                            <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
-                              <span className="rp-badge rp-priority-low">
-                                <i className="bi bi-check-lg me-1" />
-                                Completed
+                            <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
+                              <span className="rp-subject-badge">
+                                {task.subject || "General"}
                               </span>
-
-                              <span className="rp-muted small">
-                                {task.interval_days} day interval
+                              <span className="rp-date-badge">
+                                <i className="bi bi-check2 me-1" />
+                                Done
                               </span>
                             </div>
-
-                            <h5>{task.topic}</h5>
-
-                            <p className="rp-muted small mb-0">
-                              {task.subject} &bull; Repetition #
-                              {task.repetition}
-                            </p>
+                            <h5 className="mt-2 mb-2">{task.topic}</h5>
+                            <div className="rp-muted small">
+                              Next interval:{" "}
+                              <strong className="rp-teal">
+                                {task.interval_days || 1} day(s)
+                              </strong>{" "}
+                              • Ease: {task.ease_factor || 2.5}
+                            </div>
                           </div>
                         </div>
                       ))}
@@ -1216,74 +1213,46 @@ export default function RevisionPlanner() {
                 </div>
               )}
 
-              {/* UPCOMING TASKS */}
+              {/* UPCOMING REVIEWS */}
               {activeTab === "upcoming" && (
                 <div>
                   {upcomingTasks.length === 0 ? (
                     <div className="rp-empty">
                       <div className="rp-empty-icon">
-                        <i className="bi bi-calendar-check" />
+                        <i className="bi bi-calendar3" />
                       </div>
-
-                      <h3>No Upcoming Reviews</h3>
-
+                      <h3>No Upcoming Reviews Scheduled</h3>
                       <p>
-                        There are no spaced revision tasks
-                        scheduled for upcoming dates.
+                        Reviewed topics will appear here with their next
+                        spaced-repetition review dates.
                       </p>
                     </div>
                   ) : (
                     <div className="rp-table-wrap table-responsive">
-                      <table className="table table-hover align-middle mb-0 rp-table">
+                      <table className="table table-hover rp-table align-middle mb-0">
                         <thead>
                           <tr>
-                            <th>Topic & Subject</th>
-                            <th>Scheduled Date</th>
+                            <th>Topic</th>
+                            <th>Subject</th>
                             <th>Priority</th>
-                            <th>SM-2 Interval</th>
-                            <th>Repetitions</th>
-                            <th>Ease Factor</th>
+                            <th>Interval</th>
+                            <th>Ease</th>
+                            <th>Next Review</th>
                           </tr>
                         </thead>
-
                         <tbody>
                           {upcomingTasks.map((task) => (
                             <tr key={task.schedule_id}>
-                              <td>
-                                <div className="rp-table-topic">
-                                  {task.topic}
-                                </div>
-                                <span className="rp-muted small">
-                                  {task.subject}
-                                </span>
-                              </td>
-
+                              <td className="rp-table-topic">{task.topic}</td>
+                              <td>{task.subject || "General"}</td>
+                              <td>{getPriorityBadge(task.priority)}</td>
+                              <td>{task.interval_days || 1}d</td>
+                              <td>{task.ease_factor || 2.5}</td>
                               <td>
                                 <span className="rp-date-badge">
-                                  <i className="bi bi-calendar3 me-1" />
-                                  {task.scheduled_date}
-                                </span>
-                              </td>
-
-                              <td>
-                                {getPriorityBadge(task.priority)}
-                              </td>
-
-                              <td>
-                                <span className="rp-blue fw-bold">
-                                  {task.interval_days} day(s)
-                                </span>
-                              </td>
-
-                              <td>
-                                <span className="rp-subject-badge">
-                                  #{task.repetition}
-                                </span>
-                              </td>
-
-                              <td>
-                                <span className="rp-teal fw-bold">
-                                  {task.ease_factor}
+                                  {task.next_review_date ||
+                                    task.scheduled_date ||
+                                    "Upcoming"}
                                 </span>
                               </td>
                             </tr>
@@ -1294,148 +1263,93 @@ export default function RevisionPlanner() {
                   )}
                 </div>
               )}
-
             </div>
           ) : null}
-
-          {/* REVIEW MODAL */}
-          {selectedTask && (
-            <div
-              className="rp-modal-backdrop"
-              onMouseDown={(e) => {
-                if (
-                  e.target === e.currentTarget &&
-                  !reviewing
-                ) {
-                  setSelectedTask(null);
-                }
-              }}
-            >
-              <div
-                className="rp-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="rp-modal-title"
-              >
-                <div className="rp-modal-header">
-                  <div>
-                    <span className="rp-tag mb-2">
-                      {selectedTask.subject}
-                    </span>
-
-                    <h4
-                      id="rp-modal-title"
-                      className="rp-modal-title mb-0 mt-2"
-                    >
-                      {selectedTask.topic}
-                    </h4>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="rp-modal-close"
-                    onClick={() => {
-                      if (!reviewing) {
-                        setSelectedTask(null);
-                        setReviewSuccess("");
-                      }
-                    }}
-                    disabled={reviewing}
-                    aria-label="Close"
-                  >
-                    &times;
-                  </button>
-                </div>
-
-                <div className="rp-modal-body">
-                  {reviewSuccess ? (
-                    <div className="rp-review-success">
-                      <i className="bi bi-check-circle-fill" />
-                      <h5>{reviewSuccess}</h5>
-                      <p>
-                        SM-2 algorithm updated your next
-                        revision interval.
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rp-instructions">
-                        <h6>
-                          <i className="bi bi-lightbulb-fill me-2" />
-                          Review Instructions
-                        </h6>
-
-                        <p>
-                          Think back or perform a quick mental
-                          recall of the key formulas, concepts,
-                          and mechanisms for{" "}
-                          <strong className="text-white">
-                            {selectedTask.topic}
-                          </strong>
-                          . Then rate how easily you recalled
-                          the topic below.
-                        </p>
-                      </div>
-
-                      <h6 className="text-light fw-bold text-center mb-3">
-                        Rate Your Recall Performance
-                      </h6>
-
-                      <div className="row g-2">
-                        {REVIEW_SCORES.map((item) => (
-                          <div
-                            key={item.score}
-                            className="col-md-4 col-6"
-                          >
-                            <button
-                              className="rp-score-button"
-                              disabled={reviewing}
-                              onClick={() =>
-                                handleSubmitReview(item.score)
-                              }
-                            >
-                              <strong>
-                                <span className="rp-score-number">
-                                  {item.score}
-                                </span>
-                                {item.label}
-                              </strong>
-
-                              <small>{item.desc}</small>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-
-                      {reviewing && (
-                        <p className="rp-teal text-center small mt-3 mb-0">
-                          <span className="spinner-border spinner-border-sm me-2" />
-                          Recording your review...
-                        </p>
-                      )}
-                    </>
-                  )}
-                </div>
-
-                <div className="rp-modal-footer">
-                  <button
-                    type="button"
-                    className="rp-close-button"
-                    disabled={reviewing}
-                    onClick={() => {
-                      setSelectedTask(null);
-                      setReviewSuccess("");
-                    }}
-                  >
-                    Close
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
         </div>
       </div>
+
+      {/* SM-2 REVIEW MODAL */}
+      {selectedTask && (
+        <div
+          className="rp-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !reviewing && setSelectedTask(null)}
+        >
+          <div className="rp-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="rp-modal-header">
+              <div>
+                <span className="rp-subject-badge mb-2">
+                  {selectedTask.subject || "General"}
+                </span>
+                <h5 className="rp-modal-title mb-0">{selectedTask.topic}</h5>
+              </div>
+              <button
+                type="button"
+                className="rp-modal-close"
+                aria-label="Close modal"
+                disabled={reviewing}
+                onClick={() => setSelectedTask(null)}
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="rp-modal-body">
+              {reviewSuccess ? (
+                <div className="rp-review-success">
+                  <i className="bi bi-check-circle-fill" />
+                  <h5>{reviewSuccess}</h5>
+                  <p className="mb-0">Updating your revision schedule...</p>
+                </div>
+              ) : (
+                <>
+                  <div className="rp-instructions">
+                    <h6>How to Rate Your Recall (SM-2)</h6>
+                    <p>
+                      Try recalling the key concepts, definitions, and steps for{" "}
+                      <strong>{selectedTask.topic}</strong> without looking at
+                      your notes, then rate how well you remembered them.
+                    </p>
+                  </div>
+
+                  <div className="row g-3">
+                    {REVIEW_SCORES.map((item) => (
+                      <div key={item.score} className="col-sm-6 col-md-4">
+                        <button
+                          type="button"
+                          className="rp-score-button"
+                          disabled={reviewing}
+                          onClick={() => handleSubmitReview(item.score)}
+                        >
+                          <div>
+                            <span className="rp-score-number">
+                              {item.score}
+                            </span>
+                            <strong className="d-inline">{item.label}</strong>
+                          </div>
+                          <small>{item.desc}</small>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="rp-modal-footer">
+              <button
+                type="button"
+                className="rp-close-button"
+                disabled={reviewing}
+                onClick={() => setSelectedTask(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
