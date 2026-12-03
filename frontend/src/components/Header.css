@@ -114,51 +114,6 @@
   gap: 12px;
 }
 
-/* Search Input */
-.header-search-form {
-  position: relative;
-}
-
-.search-input-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.search-icon {
-  position: absolute;
-  left: 12px;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.85rem;
-  pointer-events: none;
-}
-
-.header-search-input {
-  background: rgba(255, 255, 255, 0.1) !important;
-  border: 1px solid rgba(255, 255, 255, 0.2) !important;
-  color: #ffffff !important;
-  border-radius: 20px !important;
-  padding-left: 34px !important;
-  padding-right: 14px !important;
-  padding-top: 6px !important;
-  padding-bottom: 6px !important;
-  font-size: 0.85rem !important;
-  width: 160px;
-  transition: all 0.3s ease;
-  backdrop-filter: blur(4px);
-}
-
-.header-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.55) !important;
-}
-
-.header-search-input:focus {
-  background: rgba(255, 255, 255, 0.2) !important;
-  border-color: #3b82f6 !important;
-  box-shadow: 0 0 12px rgba(59, 130, 246, 0.35) !important;
-  width: 200px;
-}
-
 /* Auth Buttons */
 .auth-buttons-group {
   display: flex;
@@ -269,10 +224,6 @@
     gap: 12px;
   }
 
-  .header-search-input {
-    width: 100% !important;
-  }
-
   .auth-buttons-group {
     width: 100%;
   }
@@ -284,43 +235,4 @@
   .auth-buttons-group button {
     width: 100%;
   }
-}
-/* Search results dropdown */
-.header-search-results {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 300px;
-  max-height: 340px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 6px;
-  list-style: none;
-  background: #0f172a;
-  border: 1px solid #1e293b;
-  border-radius: 12px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
-  z-index: 2000;
-}
-.header-search-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  color: #e2e8f0;
-  font-size: 0.85rem;
-  text-align: left;
-  cursor: pointer;
-}
-.header-search-item.active { background: rgba(56, 189, 248, 0.15); color: #fff; }
-.header-search-item i { color: #38bdf8; }
-.header-search-item .hs-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.header-search-item .hs-hint { font-size: 0.72rem; color: #94a3b8; }
-.header-search-empty { padding: 10px; color: #94a3b8; font-size: 0.85rem; }
-@media (max-width: 991px) {
-  .header-search-results { left: 0; right: auto; width: 100%; }
 }
