@@ -93,7 +93,10 @@ const createOrder = async (req, res) => {
 // ============================================================
 // VERIFY RAZORPAY PAYMENT
 // ============================================================
+
 const verifyPayment = async (req, res) => {
+  let client;
+
   try {
     const {
       razorpay_order_id,
@@ -112,70 +115,101 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // Generate signature
+    const secret = process.env.RAZORPAY_KEY_SECRET;
+
+    if (!secret) {
+      return res.status(500).json({
+        success: false,
+        message: 'Razorpay secret is not configured',
+      });
+    }
+
+    // Verify Razorpay signature
     const generatedSignature = crypto
-      .createHmac(
-        'sha256',
-        process.env.RAZORPAY_KEY_SECRET
-      )
-      .update(
-        `${razorpay_order_id}|${razorpay_payment_id}`
-      )
+      .createHmac('sha256', secret)
+      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest('hex');
 
-    // Verify signature
-    if (generatedSignature !== razorpay_signature) {
+    const signatureBuffer = Buffer.from(generatedSignature);
+    const receivedBuffer = Buffer.from(razorpay_signature);
+
+    if (
+      signatureBuffer.length !== receivedBuffer.length ||
+      !crypto.timingSafeEqual(signatureBuffer, receivedBuffer)
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Payment verification failed',
       });
     }
 
-    // Update payment in database
-    const result = await db.query(
-      `
-      UPDATE payments
-      SET
-        razorpay_payment_id = $1,
-        razorpay_signature = $2,
-        status = $3,
-        updated_at = NOW()
-      WHERE razorpay_order_id = $4
-      RETURNING *
-      `,
+    client = await db.pool.connect();
+
+    await client.query('BEGIN');
+
+    // Update payment record
+    const result = await client.query(
+      `UPDATE payments
+       SET razorpay_payment_id = $1,
+           razorpay_signature = $2,
+           status = 'paid',
+           updated_at = NOW()
+       WHERE razorpay_order_id = $3
+       RETURNING student_id`,
       [
         razorpay_payment_id,
         razorpay_signature,
-        'paid',
         razorpay_order_id,
       ]
     );
 
     if (result.rows.length === 0) {
+      await client.query('ROLLBACK');
+
       return res.status(404).json({
         success: false,
         message: 'Payment order not found in database',
       });
     }
 
-    res.status(200).json({
+    const studentId = result.rows[0].student_id;
+
+    // Activate Pro plan
+    await client.query(
+      `UPDATE students
+       SET is_pro = TRUE
+       WHERE student_id = $1`,
+      [studentId]
+    );
+
+    await client.query('COMMIT');
+
+    return res.status(200).json({
       success: true,
-      message: 'Payment verified and saved successfully',
+      message: 'Payment verified and Pro activated successfully',
       paymentId: razorpay_payment_id,
       orderId: razorpay_order_id,
     });
 
   } catch (error) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+
     console.error('Payment verification error:', error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: 'Payment verification failed',
       error: error.message,
     });
+
+  } finally {
+    if (client) {
+      client.release();
+    }
   }
 };
-
 
 // ============================================================
 // RAZORPAY WEBHOOK HANDLER

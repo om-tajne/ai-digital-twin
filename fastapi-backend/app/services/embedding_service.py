@@ -1,3 +1,4 @@
+
 import os
 import math
 import hashlib
@@ -12,127 +13,338 @@ TARGET_VECTOR_DIM = 1536
 
 
 class FallbackEmbeddings(Embeddings):
-    """
-    Deterministic fallback embedding generator that creates 1536-dimensional
-    unit-normalized vector embeddings based on text hashing.
-    Used when API keys are not provided or API calls fail in offline development.
-    """
+    """Deterministic local fallback embeddings."""
 
     def _generate_vector(self, text: str) -> List[float]:
-        hash_bytes = hashlib.sha256(text.encode("utf-8")).digest()
-        
+        hash_bytes = hashlib.sha256(
+            text.encode("utf-8")
+        ).digest()
+
         vector = []
+
         for i in range(TARGET_VECTOR_DIM):
             byte_idx = (i * 2) % len(hash_bytes)
-            val = (hash_bytes[byte_idx] + hash_bytes[(byte_idx + 1) % len(hash_bytes)] * 256) / 65535.0
-            angle = (i * 0.1) + val * math.pi
-            vector.append(math.sin(angle) * math.cos(i * 0.05))
 
-        magnitude = math.sqrt(sum(x * x for x in vector))
+            val = (
+                hash_bytes[byte_idx]
+                + hash_bytes[(byte_idx + 1) % len(hash_bytes)] * 256
+            ) / 65535.0
+
+            angle = (i * 0.1) + val * math.pi
+
+            vector.append(
+                math.sin(angle) * math.cos(i * 0.05)
+            )
+
+        magnitude = math.sqrt(
+            sum(x * x for x in vector)
+        )
+
         if magnitude > 0:
-            vector = [x / magnitude for x in vector]
+            vector = [
+                x / magnitude for x in vector
+            ]
 
         return vector
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        return [self._generate_vector(t) for t in texts]
+    def embed_documents(
+        self,
+        texts: List[str]
+    ) -> List[List[float]]:
+
+        return [
+            self._generate_vector(text)
+            for text in texts
+        ]
 
     def embed_query(self, text: str) -> List[float]:
         return self._generate_vector(text)
 
 
 class EmbeddingService:
-    """
-    Service for generating vector embeddings using LangChain with OpenAI or Gemini providers.
-    """
+    """Embedding service using Gemini, OpenAI, or local fallback."""
 
     def __init__(self, provider: Optional[str] = None):
-        self.provider = (provider or os.getenv("EMBEDDING_PROVIDER", "auto")).lower()
+
+        self.provider = (
+            provider
+            or os.getenv("EMBEDDING_PROVIDER", "auto")
+        ).lower()
+
+        self.model_name = "fallback"
+
         self.embeddings_model = self._initialize_model()
 
-    def _initialize_model(self) -> Embeddings:
-        openai_key = os.getenv("OPENAI_API_KEY")
-        gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        self.fallback_model = FallbackEmbeddings()
 
-        if (self.provider == "openai" or (self.provider == "auto" and openai_key)) and openai_key:
+    def _initialize_model(self) -> Embeddings:
+
+        openai_key = os.getenv("OPENAI_API_KEY")
+
+        gemini_key = (
+            os.getenv("GEMINI_API_KEY")
+            or os.getenv("GOOGLE_API_KEY")
+        )
+
+        # Explicit local fallback
+        if self.provider == "fallback":
+
+            logger.warning(
+                "Using local fallback embeddings."
+            )
+
+            self.model_name = "fallback"
+
+            return FallbackEmbeddings()
+
+        # OpenAI provider
+        if self.provider == "openai" and openai_key:
+
             try:
                 from langchain_openai import OpenAIEmbeddings
-                model_name = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-                logger.info(f"Initializing LangChain OpenAIEmbeddings with model '{model_name}'")
-                return OpenAIEmbeddings(model=model_name, api_key=openai_key)
-            except Exception as e:
-                logger.warning(f"Failed to initialize OpenAIEmbeddings: {e}. Falling back to fallback embeddings.")
 
-        if (self.provider in ["gemini", "google"] or (self.provider == "auto" and gemini_key)) and gemini_key:
+                self.model_name = os.getenv(
+                    "OPENAI_EMBEDDING_MODEL",
+                    "text-embedding-3-small"
+                )
+
+                logger.warning(
+                    "Initializing OpenAI embeddings: %s",
+                    self.model_name
+                )
+
+                return OpenAIEmbeddings(
+                    model=self.model_name,
+                    api_key=openai_key,
+                    dimensions=TARGET_VECTOR_DIM
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "OpenAI embedding initialization failed."
+                )
+
+        # Gemini provider
+        if (
+            self.provider in ("gemini", "google", "auto")
+            and gemini_key
+        ):
+
             try:
-                from langchain_google_genai import GoogleGenerativeAIEmbeddings
-                model_name = os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004")
-                logger.info(f"Initializing LangChain GoogleGenerativeAIEmbeddings with model '{model_name}'")
-                return GoogleGenerativeAIEmbeddings(model=model_name, google_api_key=gemini_key)
-            except Exception as e:
-                logger.warning(f"Failed to initialize GoogleGenerativeAIEmbeddings: {e}. Falling back to fallback embeddings.")
+                from langchain_google_genai import (
+                    GoogleGenerativeAIEmbeddings
+                )
 
-        logger.info("No valid API key found or provider set to 'fallback'. Using deterministic FallbackEmbeddings.")
+                self.model_name = os.getenv(
+                    "GEMINI_EMBEDDING_MODEL",
+                    "gemini-embedding-2"
+                )
+
+                logger.warning(
+                    "Initializing Gemini embeddings: model=%s dimension=%s",
+                    self.model_name,
+                    TARGET_VECTOR_DIM
+                )
+
+                return GoogleGenerativeAIEmbeddings(
+                    model=self.model_name,
+                    google_api_key=gemini_key,
+                    output_dimensionality=TARGET_VECTOR_DIM
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "Gemini embedding initialization failed."
+                )
+
+        # Initialization fallback
+        logger.warning(
+            "No usable embedding provider found. "
+            "Using local fallback embeddings."
+        )
+
+        self.provider = "fallback"
+        self.model_name = "fallback"
+
         return FallbackEmbeddings()
 
-    def _normalize_dimension(self, vector: List[float], target_dim: int = TARGET_VECTOR_DIM) -> List[float]:
+    def _normalize_dimension(
+        self,
+        vector: List[float],
+        target_dim: int = TARGET_VECTOR_DIM
+    ) -> List[float]:
+
         curr_dim = len(vector)
+
         if curr_dim == target_dim:
             return vector
-        elif curr_dim > target_dim:
-            truncated = vector[:target_dim]
-            mag = math.sqrt(sum(x * x for x in truncated))
-            return [x / mag for x in truncated] if mag > 0 else truncated
+
+        if curr_dim > target_dim:
+
+            vector = vector[:target_dim]
+
         else:
-            padded = vector + [0.0] * (target_dim - curr_dim)
-            return padded
 
-    def generate_embedding(self, text: str) -> List[float]:
-        """
-        Generates a 1536-dimensional vector embedding for a single text input.
-        """
+            vector = vector + [
+                0.0
+            ] * (target_dim - curr_dim)
+
+        magnitude = math.sqrt(
+            sum(x * x for x in vector)
+        )
+
+        if magnitude > 0:
+
+            vector = [
+                x / magnitude
+                for x in vector
+            ]
+
+        return vector
+
+    def _generate_with_fallback(
+        self,
+        texts: List[str]
+    ) -> List[List[float]]:
+
+        logger.warning(
+            "Generating embeddings using local fallback. "
+            "Primary provider=%s model=%s",
+            self.provider,
+            self.model_name
+        )
+
+        vectors = self.fallback_model.embed_documents(
+            texts
+        )
+
+        if len(vectors) != len(texts):
+            raise ValueError(
+                "Fallback embedding count mismatch."
+            )
+
+        return [
+            self._normalize_dimension(vector)
+            for vector in vectors
+        ]
+
+    def generate_embedding(
+        self,
+        text: str
+    ) -> List[float]:
+
         if not text or not text.strip():
-            raise ValueError("Text cannot be empty.")
-            
-        try:
-            raw_vector = self.embeddings_model.embed_query(text)
-            return self._normalize_dimension(raw_vector)
-        except Exception as e:
-            logger.error(f"Error generating embedding via LangChain model: {e}. Using fallback.")
-            fallback = FallbackEmbeddings()
-            return fallback.embed_query(text)
 
-    def generate_embeddings_batch(self, texts: List[str]) -> List[List[float]]:
-        """
-        Generates 1536-dimensional vector embeddings for a list of texts in batch.
-        """
+            raise ValueError(
+                "Text cannot be empty."
+            )
+
+        try:
+
+            raw_vector = (
+                self.embeddings_model.embed_query(text)
+            )
+
+            logger.warning(
+                "Embedding generated | provider=%s | model=%s | dimension=%s",
+                self.provider,
+                self.model_name,
+                len(raw_vector)
+            )
+
+            vector = self._normalize_dimension(
+                raw_vector
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Primary query embedding failed. "
+                "Using local fallback."
+            )
+
+            vector = self._normalize_dimension(
+                self.fallback_model.embed_query(text)
+            )
+
+        if len(vector) != TARGET_VECTOR_DIM:
+
+            raise ValueError(
+                "Incorrect embedding dimension."
+            )
+
+        return vector
+
+    def generate_embeddings_batch(
+        self,
+        texts: List[str]
+    ) -> List[List[float]]:
+
         if not texts:
             return []
 
-        valid_texts = [text for text in texts if text and text.strip()]
-        
+        valid_texts = [
+            text
+            for text in texts
+            if text and text.strip()
+        ]
+
         if not valid_texts:
-            raise ValueError("No valid text provided.")
+
+            raise ValueError(
+                "No valid text provided."
+            )
 
         try:
-            raw_vectors = self.embeddings_model.embed_documents(valid_texts)
-            return [self._normalize_dimension(vec) for vec in raw_vectors]
-        except Exception as e:
-            logger.error(f"Error generating batch embeddings via LangChain model: {e}. Using fallback.")
-            fallback = FallbackEmbeddings()
-            return fallback.embed_documents(valid_texts)
+
+            raw_vectors = (
+                self.embeddings_model.embed_documents(
+                    valid_texts
+                )
+            )
+
+            if len(raw_vectors) != len(valid_texts):
+
+                raise ValueError(
+                    "Embedding count mismatch."
+                )
+
+            logger.warning(
+                "Batch embeddings generated | provider=%s | model=%s | count=%s | dimension=%s",
+                self.provider,
+                self.model_name,
+                len(raw_vectors),
+                len(raw_vectors[0]) if raw_vectors else 0
+            )
+
+            return [
+                self._normalize_dimension(vector)
+                for vector in raw_vectors
+            ]
+
+        except Exception:
+
+            logger.exception(
+                "Primary batch embedding failed. "
+                "Switching this batch to local fallback."
+            )
+
+            return self._generate_with_fallback(
+                valid_texts
+            )
 
 
-# -----------------------------------------
-# Shared singleton instance
-# -----------------------------------------
 _embedding_service_instance = None
 
+
 def get_embedding_service() -> EmbeddingService:
-    """
-    Return the shared EmbeddingService instance.
-    """
+
     global _embedding_service_instance
+
     if _embedding_service_instance is None:
+
         _embedding_service_instance = EmbeddingService()
+
     return _embedding_service_instance

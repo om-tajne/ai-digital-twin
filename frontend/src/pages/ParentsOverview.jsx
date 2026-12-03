@@ -1,4 +1,11 @@
-import React, { useState, useEffect, useContext, useMemo } from "react";
+
+import React, {
+  useState,
+  useEffect,
+  useContext,
+  useMemo,
+} from "react";
+
 import {
   XAxis,
   YAxis,
@@ -10,6 +17,7 @@ import {
   Pie,
   Cell,
 } from "recharts";
+
 import {
   ShieldCheck,
   Award,
@@ -21,23 +29,33 @@ import {
   Layers,
   Filter,
   Activity,
-  Users,
   ChevronDown,
   ChevronUp,
   X,
+  RefreshCw,
 } from "lucide-react";
+
 import { AuthContext } from "../context/AuthContext";
 
-// Set VITE_API_URL (Vite) or REACT_APP_API_URL (CRA) in production.
+// ======================================================
+// API CONFIGURATION
+// ======================================================
+
 const API_URL =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) ||
-  (typeof process !== "undefined" && process.env?.REACT_APP_API_URL) ||
+  (typeof import.meta !== "undefined" &&
+    import.meta.env?.VITE_API_URL) ||
+  (typeof process !== "undefined" &&
+    process.env?.REACT_APP_API_URL) ||
   "http://localhost:8000";
 
-// Empty state: never show another student's demo information in the guardian portal.
+// ======================================================
+// EMPTY DASHBOARD
+// ======================================================
+
 const EMPTY_DASHBOARD = {
   read_only: true,
   student: null,
+
   overall_stats: {
     overall_mastery: 0,
     grade_label: "—",
@@ -49,6 +67,7 @@ const EMPTY_DASHBOARD = {
     developing_topics: 0,
     struggling_topics: 0,
   },
+
   subject_progress: [],
   topic_heatmap: [],
   struggles: [],
@@ -57,165 +76,467 @@ const EMPTY_DASHBOARD = {
   ai_insights: null,
 };
 
-const STATUS_FILTERS = ["ALL", "Mastered", "Proficient", "Developing", "Needs Attention"];
+const STATUS_FILTERS = [
+  "ALL",
+  "Mastered",
+  "Proficient",
+  "Developing",
+  "Needs Attention",
+];
 
-// ---------- helpers ----------
-const clamp = (n, min = 0, max = 100) => Math.min(max, Math.max(min, Number(n) || 0));
+// ======================================================
+// HELPERS
+// ======================================================
 
-// Accepts 0-1 fractions or 0-100 percentages and returns 0-100.
-const toPercent = (v) => {
-  const n = Number(v) || 0;
-  return clamp(n > 0 && n <= 1 ? n * 100 : n);
+const clamp = (value, min = 0, max = 100) => {
+  return Math.min(
+    max,
+    Math.max(min, Number(value) || 0)
+  );
+};
+
+const toPercent = (value) => {
+  const number = Number(value) || 0;
+
+  return clamp(
+    number > 0 && number <= 1
+      ? number * 100
+      : number
+  );
 };
 
 const statusFromScore = (score) => {
   if (score >= 85) return "Mastered";
   if (score >= 70) return "Proficient";
   if (score >= 50) return "Developing";
+
   return "Needs Attention";
 };
 
-const colorFromScore = (score) =>
-  score >= 85 ? "#10B981" : score >= 70 ? "#3B82F6" : score >= 50 ? "#F59E0B" : "#EF4444";
+const colorFromScore = (score) => {
+  if (score >= 85) return "#14B8A6";
+  if (score >= 70) return "#3B82F6";
+  if (score >= 50) return "#F97316";
+
+  return "#EF4444";
+};
 
 const getStatusBadgeClass = (status) => {
   switch (status) {
     case "Mastered":
       return "st-mastered";
+
     case "Proficient":
       return "st-proficient";
+
     case "Developing":
       return "st-developing";
+
     default:
       return "st-attention";
   }
 };
 
-const onKeyActivate = (handler) => (e) => {
-  if (e.key === "Enter" || e.key === " ") {
-    e.preventDefault();
+const onKeyActivate = (handler) => (event) => {
+  if (
+    event.key === "Enter" ||
+    event.key === " "
+  ) {
+    event.preventDefault();
     handler();
   }
 };
 
+const extractMasteryRows = (data) => {
+  if (Array.isArray(data)) return data;
+
+  const possibleRows =
+    data?.mastery ||
+    data?.data?.mastery ||
+    data?.records ||
+    data?.data;
+
+  return Array.isArray(possibleRows)
+    ? possibleRows
+    : [];
+};
+
+const extractStruggleRows = (data) => {
+  if (Array.isArray(data)) return data;
+
+  const possibleRows =
+    data?.struggles ||
+    data?.data?.struggles ||
+    data?.data;
+
+  return Array.isArray(possibleRows)
+    ? possibleRows
+    : [];
+};
+
+// ======================================================
+// MAIN COMPONENT
+// ======================================================
+
 export default function ParentsOverview() {
   const { user } = useContext(AuthContext) || {};
 
-  const [dashData, setDashData] = useState(EMPTY_DASHBOARD);
-  const [studentsLoading, setStudentsLoading] = useState(true);
-  const [dashLoading, setDashLoading] = useState(false);
-  const [error, setError] = useState("");
+  const studentProfile =
+    user?.student || user || {};
 
-  const [guardianStudents, setGuardianStudents] = useState([]);
-  const [selectedStudentId, setSelectedStudentId] = useState(
-    user?.student_id ? String(user.student_id) : ""
+  const studentId = String(
+    studentProfile?.student_id ||
+    studentProfile?.id ||
+    studentProfile?._id ||
+    ""
   );
 
-  const [filterSubject, setFilterSubject] = useState("ALL");
-  const [filterStatus, setFilterStatus] = useState("ALL");
-  const [expandedSubjects, setExpandedSubjects] = useState({});
-  const [activeTopicModal, setActiveTopicModal] = useState(null);
+  const [dashData, setDashData] =
+    useState(EMPTY_DASHBOARD);
 
-  // This view now uses the currently logged-in student's account.
-  const studentId = String(user?.student_id || user?.student?.student_id || user?.id || user?._id || "");
+  const [dashLoading, setDashLoading] =
+    useState(true);
 
-  // Use the student already authenticated in AuthContext. No guardian login/token is needed.
+  const [error, setError] = useState("");
+
+  const [filterSubject, setFilterSubject] =
+    useState("ALL");
+
+  const [filterStatus, setFilterStatus] =
+    useState("ALL");
+
+  const [expandedSubjects, setExpandedSubjects] =
+    useState({});
+
+  const [activeTopicModal, setActiveTopicModal] =
+    useState(null);
+
+  // ====================================================
+  // FETCH STUDENT PROGRESS
+  // ====================================================
+
   useEffect(() => {
-    const profile = user?.student || user || null;
-    const id = String(profile?.student_id || profile?.id || profile?._id || "");
-    setStudentsLoading(false);
-    if (!id) {
-      setGuardianStudents([]);
-      setSelectedStudentId("");
-      setDashData(EMPTY_DASHBOARD);
-      setError("Student ID is missing from the logged-in user. Check AuthContext login response.");
-      return;
-    }
-    const normalized = {
-      ...profile,
-      student_id: id,
-      full_name: profile?.full_name || profile?.name || profile?.username || "Student",
-      grade: profile?.grade || profile?.class || "—",
-      board: profile?.board || "—",
-    };
-    setGuardianStudents([normalized]);
-    setSelectedStudentId(id);
-    setError("");
-  }, [studentId]);
-
-  // Fetch progress using the logged-in student's ID; never call guardian-only routes.
-  useEffect(() => {
-    if (!selectedStudentId) {
+    if (!studentId) {
       setDashData(EMPTY_DASHBOARD);
       setDashLoading(false);
+
+      setError(
+        "Student ID is missing from the logged-in user. Please check AuthContext."
+      );
+
       return undefined;
     }
+
     const controller = new AbortController();
+
     const loadStudentProgress = async () => {
       setDashLoading(true);
       setError("");
-      try {
-        const [masteryResponse, strugglesResponse] = await Promise.all([
-          fetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
-          fetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(selectedStudentId)}`, { signal: controller.signal }),
-        ]);
-        const [masteryRaw, strugglesRaw] = await Promise.all([
-          masteryResponse.json().catch(() => ({})),
-          strugglesResponse.json().catch(() => ({})),
-        ]);
-        if (!masteryResponse.ok) throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryResponse.status}).`);
-        if (!strugglesResponse.ok) throw new Error(strugglesRaw?.detail || `Struggles request failed (${strugglesResponse.status}).`);
 
-        const profile = guardianStudents.find((item) => String(item.student_id) === String(selectedStudentId)) || user?.student || user || {};
-        const masteryRows = Array.isArray(masteryRaw) ? masteryRaw : (masteryRaw.mastery || masteryRaw.data?.mastery || masteryRaw.records || masteryRaw.data || []);
-        const struggleRows = Array.isArray(strugglesRaw) ? strugglesRaw : (strugglesRaw.struggles || strugglesRaw.data?.struggles || strugglesRaw.data || []);
-        const rows = Array.isArray(masteryRows) ? masteryRows : [];
-        const topics = rows.map((item) => {
-          const score = toPercent(item.percentage ?? item.mastery_percentage ?? item.mastery_score ?? item.mastery ?? item.score ?? item.p_mastery);
-          return { ...item, topic: item.topic || item.topic_name || item.knowledge_component || "Topic", subject: item.subject || item.subject_name || "General", score, percentage: score, status: statusFromScore(score) };
+      try {
+        const encodedId = encodeURIComponent(studentId);
+
+        const [masteryResponse, strugglesResponse] =
+          await Promise.all([
+            fetch(
+              `${API_URL}/api/v1/mastery/${encodedId}`,
+              { signal: controller.signal }
+            ),
+
+            fetch(
+              `${API_URL}/api/v1/struggles/${encodedId}`,
+              { signal: controller.signal }
+            ),
+          ]);
+
+        const [masteryRaw, strugglesRaw] =
+          await Promise.all([
+            masteryResponse.json().catch(() => ({})),
+            strugglesResponse.json().catch(() => ({})),
+          ]);
+
+        if (!masteryResponse.ok) {
+          throw new Error(
+            masteryRaw?.detail ||
+            `Mastery request failed (${masteryResponse.status}).`
+          );
+        }
+
+        if (!strugglesResponse.ok) {
+          throw new Error(
+            strugglesRaw?.detail ||
+            `Struggles request failed (${strugglesResponse.status}).`
+          );
+        }
+
+        const masteryRows =
+          extractMasteryRows(masteryRaw);
+
+        const struggleRows =
+          extractStruggleRows(strugglesRaw);
+
+        // Normalize mastery records
+        const topics = masteryRows.map((item) => {
+          const score = toPercent(
+            item.percentage ??
+            item.mastery_percentage ??
+            item.mastery_score ??
+            item.mastery ??
+            item.score ??
+            item.p_mastery
+          );
+
+          return {
+            ...item,
+
+            topic:
+              item.topic ||
+              item.topic_name ||
+              item.knowledge_component ||
+              "Topic",
+
+            subject:
+              item.subject ||
+              item.subject_name ||
+              "General",
+
+            score,
+            percentage: score,
+            status: statusFromScore(score),
+          };
         });
-        const average = topics.length ? topics.reduce((sum, item) => sum + item.score, 0) / topics.length : 0;
+
+        // Calculate overall mastery
+        const average = topics.length
+          ? topics.reduce(
+              (sum, item) => sum + item.score,
+              0
+            ) / topics.length
+          : 0;
+
+        // Group topics by subject
         const subjectMap = new Map();
+
         topics.forEach((item) => {
-          const group = subjectMap.get(item.subject) || { name: item.subject, total: 0, topics: [] };
+          const group =
+            subjectMap.get(item.subject) || {
+              name: item.subject,
+              total: 0,
+              topics: [],
+            };
+
           group.total += item.score;
-          group.topics.push({ ...item, percentage: item.score, correct_answers: item.correct_answers ?? item.correct_count ?? 0, total_questions: item.total_questions ?? item.question_count ?? 0 });
+
+          group.topics.push({
+            ...item,
+
+            percentage: item.score,
+
+            correct_answers:
+              item.correct_answers ??
+              item.correct_count ??
+              0,
+
+            total_questions:
+              item.total_questions ??
+              item.question_count ??
+              0,
+          });
+
           subjectMap.set(item.subject, group);
         });
-        const subjects = [...subjectMap.values()].map((group) => ({ name: group.name, average_score: Math.round(group.total / group.topics.length), mastered_topics: group.topics.filter((t) => t.score >= 85).length, total_topics: group.topics.length, topics: group.topics }));
-        const normalizedStruggles = (Array.isArray(struggleRows) ? struggleRows : []).map((item) => ({ ...item, topic: item.topic || item.topic_name || "Topic", subject: item.subject || item.subject_name || "General", mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? item.percentage ?? 0 }));
+
+        const subjects = Array.from(
+          subjectMap.values()
+        ).map((group) => ({
+          name: group.name,
+
+          average_score: Math.round(
+            group.total / group.topics.length
+          ),
+
+          mastered_topics:
+            group.topics.filter(
+              (topic) => topic.score >= 85
+            ).length,
+
+          total_topics: group.topics.length,
+
+          topics: group.topics,
+        }));
+
+        // Normalize struggle records
+        const normalizedStruggles =
+          struggleRows.map((item) => ({
+            ...item,
+
+            topic:
+              item.topic ||
+              item.topic_name ||
+              "Topic",
+
+            subject:
+              item.subject ||
+              item.subject_name ||
+              "General",
+
+            mastery_score:
+              item.mastery_score ??
+              item.mastery ??
+              item.score ??
+              item.percentage ??
+              0,
+          }));
+
+        // Student information
+        const normalizedStudent = {
+          ...studentProfile,
+
+          student_id: studentId,
+
+          full_name:
+            studentProfile?.full_name ||
+            studentProfile?.name ||
+            studentProfile?.username ||
+            "Student",
+
+          grade:
+            studentProfile?.grade ||
+            studentProfile?.class ||
+            "—",
+
+          board:
+            studentProfile?.board ||
+            "—",
+        };
+
+        // Update dashboard
         setDashData({
           ...EMPTY_DASHBOARD,
-          student: { ...profile, student_id: String(selectedStudentId), full_name: profile?.full_name || profile?.name || profile?.username || "Student", grade: profile?.grade || profile?.class || "—", board: profile?.board || "—" },
-          overall_stats: { ...EMPTY_DASHBOARD.overall_stats, overall_mastery: Math.round(average), grade_label: profile?.grade || profile?.class || "—", total_topics: topics.length, mastered_topics: topics.filter((t) => t.score >= 85).length, proficient_topics: topics.filter((t) => t.score >= 70 && t.score < 85).length, developing_topics: topics.filter((t) => t.score >= 50 && t.score < 70).length, struggling_topics: topics.filter((t) => t.score < 50).length },
+
+          student: normalizedStudent,
+
+          overall_stats: {
+            ...EMPTY_DASHBOARD.overall_stats,
+
+            overall_mastery: Math.round(average),
+
+            grade_label: normalizedStudent.grade,
+
+            total_topics: topics.length,
+
+            mastered_topics:
+              topics.filter(
+                (item) => item.score >= 85
+              ).length,
+
+            proficient_topics:
+              topics.filter(
+                (item) =>
+                  item.score >= 70 &&
+                  item.score < 85
+              ).length,
+
+            developing_topics:
+              topics.filter(
+                (item) =>
+                  item.score >= 50 &&
+                  item.score < 70
+              ).length,
+
+            struggling_topics:
+              topics.filter(
+                (item) => item.score < 50
+              ).length,
+          },
+
           subject_progress: subjects,
           topic_heatmap: topics,
           struggles: normalizedStruggles,
         });
-        if (!topics.length) setError("Student account loaded, but no mastery records are available yet. Complete a quiz/test to populate progress.");
+
+        if (!topics.length) {
+          setError(
+            "Student account loaded, but no mastery records are available yet. Complete a quiz or test to populate progress."
+          );
+        }
       } catch (err) {
         if (err.name === "AbortError") return;
-        console.error("Could not load student progress:", err);
-        setDashData({ ...EMPTY_DASHBOARD, student: { ...(user?.student || user || {}), student_id: String(selectedStudentId), full_name: user?.full_name || user?.name || "Student", grade: user?.grade || "—", board: user?.board || "—" } });
-        setError(err.message || "Unable to load student progress.");
+
+        console.error(
+          "Could not load student progress:",
+          err
+        );
+
+        setDashData({
+          ...EMPTY_DASHBOARD,
+
+          student: {
+            ...studentProfile,
+
+            student_id: studentId,
+
+            full_name:
+              studentProfile?.full_name ||
+              studentProfile?.name ||
+              "Student",
+
+            grade:
+              studentProfile?.grade ||
+              studentProfile?.class ||
+              "—",
+
+            board:
+              studentProfile?.board ||
+              "—",
+          },
+        });
+
+        setError(
+          err.message ||
+          "Unable to load student progress."
+        );
       } finally {
-        if (!controller.signal.aborted) setDashLoading(false);
+        if (!controller.signal.aborted) {
+          setDashLoading(false);
+        }
       }
     };
-    loadStudentProgress();
-    return () => controller.abort();
-  }, [selectedStudentId, studentId]);
 
-  // Close modal with Escape.
+    loadStudentProgress();
+
+    return () => controller.abort();
+  }, [studentId]);
+
+  // ====================================================
+  // MODAL ESCAPE HANDLER
+  // ====================================================
+
   useEffect(() => {
     if (!activeTopicModal) return undefined;
-    const onKey = (e) => e.key === "Escape" && setActiveTopicModal(null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+
+    const handleEscape = (event) => {
+      if (event.key === "Escape") {
+        setActiveTopicModal(null);
+      }
+    };
+
+    window.addEventListener(
+      "keydown",
+      handleEscape
+    );
+
+    return () => {
+      window.removeEventListener(
+        "keydown",
+        handleEscape
+      );
+    };
   }, [activeTopicModal]);
 
-  const toggleSubjectExpand = (subjName) =>
-    setExpandedSubjects((prev) => ({ ...prev, [subjName]: !prev[subjName] }));
+  // ====================================================
+  // DASHBOARD DATA
+  // ====================================================
 
   const {
     student,
@@ -227,456 +548,763 @@ export default function ParentsOverview() {
     ai_insights,
   } = dashData;
 
-  // Subject filter options come from the data instead of being hard-coded.
+  const mastery = clamp(
+    overall_stats?.overall_mastery
+  );
+
+  // ====================================================
+  // SUBJECT FILTER OPTIONS
+  // ====================================================
+
   const subjectOptions = useMemo(() => {
-    const set = new Set(topic_heatmap.map((t) => t.subject).filter(Boolean));
-    return ["ALL", ...Array.from(set)];
+    const subjects = new Set(
+      topic_heatmap
+        .map((item) => item.subject)
+        .filter(Boolean)
+    );
+
+    return ["ALL", ...Array.from(subjects)];
   }, [topic_heatmap]);
 
-  // Reset filters when they no longer exist for the newly selected student.
   useEffect(() => {
-    if (!subjectOptions.includes(filterSubject)) setFilterSubject("ALL");
+    if (!subjectOptions.includes(filterSubject)) {
+      setFilterSubject("ALL");
+    }
   }, [subjectOptions, filterSubject]);
 
-  const filteredHeatmap = topic_heatmap.filter((tile) => {
-    const score = toPercent(tile.score);
-    const matchesSubject =
-      filterSubject === "ALL" ||
-      String(tile.subject || "").toLowerCase() === filterSubject.toLowerCase();
-    const matchesStatus = filterStatus === "ALL" || statusFromScore(score) === filterStatus;
-    return matchesSubject && matchesStatus;
-  });
+  // ====================================================
+  // FILTERED HEATMAP
+  // ====================================================
 
-  const mastery = clamp(overall_stats?.overall_mastery);
+  const filteredHeatmap = useMemo(() => {
+    return topic_heatmap.filter((tile) => {
+      const score = toPercent(tile.score);
 
-  // ---------- Loading / empty states ----------
-  if (studentsLoading || dashLoading) {
+      const matchesSubject =
+        filterSubject === "ALL" ||
+        String(tile.subject || "").toLowerCase() ===
+          filterSubject.toLowerCase();
+
+      const matchesStatus =
+        filterStatus === "ALL" ||
+        statusFromScore(score) === filterStatus;
+
+      return matchesSubject && matchesStatus;
+    });
+  }, [topic_heatmap, filterSubject, filterStatus]);
+
+  // ====================================================
+  // SUBJECT ACCORDION
+  // ====================================================
+
+  const toggleSubjectExpand = (subjectName) => {
+    setExpandedSubjects((previous) => ({
+      ...previous,
+      [subjectName]: !previous[subjectName],
+    }));
+  };
+
+  // ====================================================
+  // LOADING STATE
+  // ====================================================
+
+  if (dashLoading) {
     return (
-      <div
-        className="po-root d-flex justify-content-center align-items-center"
-        style={{ minHeight: "80vh" }}
-      >
-        <div className="text-center text-light">
+      <div className="po-root po-loading">
+        <style>{STYLES}</style>
+
+        <div className="text-center">
           <div
-            className="spinner-border text-info mb-3"
+            className="spinner-border po-spinner mb-3"
             role="status"
-            style={{ width: "3rem", height: "3rem" }}
           />
-          <h4 className="fw-semibold">Loading Guardian Portal...</h4>
-          <p className="text-muted">Connecting live student mastery telemetry</p>
+
+          <h4>Loading Guardian Portal...</h4>
+
+          <p>
+            Connecting student mastery data
+          </p>
         </div>
       </div>
     );
   }
+
+  // ====================================================
+  // EMPTY STUDENT STATE
+  // ====================================================
 
   if (!student) {
     return (
-      <div
-        className="po-root d-flex align-items-center justify-content-center"
-        style={{ minHeight: "80vh" }}
-      >
+      <div className="po-root po-loading">
         <style>{STYLES}</style>
-        <div className="po-card text-center" style={{ maxWidth: "560px", width: "100%" }}>
-          <ShieldCheck size={36} className="text-info mb-3" />
-          <h3 className="text-light mb-2">Guardian Dashboard</h3>
-          <p className="text-muted mb-0">
-            {error || "No linked student or learning activity is available yet."}
+
+        <div className="po-card po-empty-card text-center">
+          <ShieldCheck
+            size={42}
+            className="po-primary-icon mb-3"
+          />
+
+          <h3>Guardian Dashboard</h3>
+
+          <p className="po-muted">
+            {error ||
+              "No student information is available."}
           </p>
-          <p className="text-muted mt-2 mb-0" style={{ fontSize: "13px" }}>
-            Log in with the student account and confirm that its AuthContext includes a student ID.
+
+          <p className="po-muted small mb-0">
+            Please log in using the student account
+            and verify the student ID in AuthContext.
           </p>
         </div>
       </div>
     );
   }
+
+  // ====================================================
+  // MAIN UI
+  // ====================================================
 
   return (
     <div className="po-root">
       <style>{STYLES}</style>
 
       <div className="po-container">
-        {/* ================= GUARDIAN PORTAL HEADER ================= */}
+
+        {/* =========================================
+            HEADER
+        ========================================= */}
+
         <div className="guardian-portal-bar">
           <div className="d-flex align-items-center gap-3 flex-wrap">
             <span className="portal-badge">
-              <ShieldCheck size={16} />
+              <ShieldCheck size={17} />
               Guardian Portal
             </span>
+
             <span className="read-only-tag">
               <Eye size={14} />
-              Read-Only Live Monitoring
+              Read-Only Monitoring
             </span>
           </div>
 
-          <div className="d-flex align-items-center gap-3 text-muted">
-            <Users size={16} className="text-info" />
-            {guardianStudents.length > 1 ? (
-              <div className="d-flex align-items-center gap-2">
-                <label htmlFor="po-student-select" style={{ fontSize: "13px", margin: 0 }}>
-                  Select Student:
-                </label>
-                <select
-                  id="po-student-select"
-                  className="form-select form-select-sm bg-dark text-light border-secondary shadow-none"
-                  style={{ minWidth: "200px", borderRadius: "8px", fontSize: "13px" }}
-                  value={selectedStudentId}
-                  onChange={(e) => setSelectedStudentId(e.target.value)}
-                >
-                  {guardianStudents.map((st) => (
-                    <option key={st.student_id} value={String(st.student_id)}>
-                      {st.full_name} ({st.grade} · {st.board})
-                    </option>
-                  ))}
-                </select>
+          <div className="student-info-header">
+            <div className="student-avatar">
+              <BookOpen size={19} />
+            </div>
+
+            <div>
+              <div className="student-header-name">
+                {student.full_name}
               </div>
-            ) : (
-              <span>
-                Student: <strong>{student.full_name}</strong> ({student.grade} · {student.board})
-              </span>
-            )}
+
+              <div className="student-header-sub">
+                Grade {student.grade} · {student.board}
+              </div>
+            </div>
           </div>
         </div>
 
+        {/* =========================================
+            ERROR / INFO MESSAGE
+        ========================================= */}
+
         {error && (
-          <div className="alert alert-warning py-2" role="alert" style={{ fontSize: "13px" }}>
-            {error}
+          <div
+            className="po-alert"
+            role="alert"
+          >
+            <AlertTriangle size={17} />
+            <span>{error}</span>
           </div>
         )}
 
-        {/* ================= AI PARENT INSIGHT NOTE ================= */}
+        {/* =========================================
+            AI PARENT SUMMARY
+        ========================================= */}
+
         <div className="ai-insight-box">
-          <div className="d-flex align-items-center gap-2 mb-2 fw-semibold">
-            <BrainCircuit size={20} className="text-info" />
-            <span className="text-info fw-bold">AI Parent Executive Summary</span>
+          <div className="ai-insight-header">
+            <div className="d-flex align-items-center gap-2">
+              <div className="ai-icon-box">
+                <BrainCircuit size={21} />
+              </div>
+
+              <div>
+                <h3>
+                  AI Parent Executive Summary
+                </h3>
+
+                <span>
+                  Student learning insights
+                </span>
+              </div>
+            </div>
+
             {ai_insights?.updated_at && (
-              <span className="badge bg-info text-dark ms-auto">
-                Updated {new Date(ai_insights.updated_at).toLocaleDateString()}
+              <span className="ai-updated">
+                Updated{" "}
+                {new Date(
+                  ai_insights.updated_at
+                ).toLocaleDateString()}
               </span>
             )}
           </div>
-          <p className="mb-2 text-light" style={{ fontSize: "14.5px", lineHeight: "1.6" }}>
+
+          <p className="ai-summary-text">
             {ai_insights?.summary ||
-              "AI insights will appear here when enough student activity is available."}
+              "AI insights will appear here when enough student learning activity is available."}
           </p>
-          <div
-            className="d-flex align-items-center gap-3 pt-2 text-muted flex-wrap"
-            style={{ fontSize: "13px" }}
-          >
-            <span>
-              🌟 Strongest Area:{" "}
-              <strong className="text-emerald-400">
-                {ai_insights?.strongest_subject || "Not available yet"}
+
+          <div className="ai-insight-bottom">
+            <div>
+              <span>Strongest Area</span>
+
+              <strong className="text-teal">
+                {ai_insights?.strongest_subject ||
+                  "Not available yet"}
               </strong>
-            </span>
-            <span>·</span>
-            <span>
-              🎯 Priority Focus:{" "}
-              <strong className="text-amber-400">
-                {ai_insights?.weakest_topic || "Not available yet"}
+            </div>
+
+            <div>
+              <span>Priority Focus</span>
+
+              <strong className="text-orange">
+                {ai_insights?.weakest_topic ||
+                  "Not available yet"}
               </strong>
-            </span>
+            </div>
           </div>
         </div>
 
-        {/* ================= OVERALL MASTERY & KEY METRICS ================= */}
+        {/* =========================================
+            MASTERY + SNAPSHOT
+        ========================================= */}
+
         <div className="po-grid-top">
-          <div className="po-card po-card-glass text-center">
+
+          {/* Overall Mastery */}
+
+          <div className="po-card mastery-card">
             <div className="po-card-header">
               <h3 className="po-card-title">
-                <Award size={20} /> Overall Mastery
+                <Award size={21} />
+                Overall Mastery
               </h3>
+
+              <span className="live-tag">
+                <span className="live-dot" />
+                LIVE
+              </span>
             </div>
 
             <div className="gauge-container">
-              <ResponsiveContainer width={220} height={200}>
+              <ResponsiveContainer
+                width={220}
+                height={205}
+              >
                 <PieChart>
                   <Pie
                     data={[
-                      { name: "Mastery", value: mastery },
-                      { name: "Remaining", value: 100 - mastery },
+                      {
+                        name: "Mastery",
+                        value: mastery,
+                      },
+                      {
+                        name: "Remaining",
+                        value: 100 - mastery,
+                      },
                     ]}
                     cx="50%"
                     cy="50%"
-                    innerRadius={68}
-                    outerRadius={88}
+                    innerRadius={70}
+                    outerRadius={90}
                     startAngle={225}
                     endAngle={-45}
                     dataKey="value"
                     stroke="none"
                     isAnimationActive={false}
                   >
-                    <Cell fill="#10B981" />
-                    <Cell fill="#1E293B" />
+                    <Cell fill="#14B8A6" />
+                    <Cell fill="#334155" />
                   </Pie>
                 </PieChart>
               </ResponsiveContainer>
 
               <div className="gauge-center">
-                <div className="gauge-number">{mastery.toFixed(1)}%</div>
-                <div className="gauge-grade">Grade {overall_stats.grade_label}</div>
+                <div className="gauge-number">
+                  {mastery.toFixed(1)}%
+                </div>
+
+                <div className="gauge-caption">
+                  Overall Score
+                </div>
               </div>
             </div>
 
-            <p className="text-muted mt-2 mb-0" style={{ fontSize: "12.5px" }}>
-              Calculated across {overall_stats.total_topics} evaluated syllabus topics
+            <div className="gauge-grade">
+              Grade {overall_stats.grade_label}
+            </div>
+
+            <p className="po-muted text-center mt-3 mb-0 small">
+              Based on {overall_stats.total_topics} evaluated topics
             </p>
           </div>
 
-          <div className="po-card po-card-glass">
+          {/* Academic Snapshot */}
+
+          <div className="po-card">
             <div className="po-card-header">
               <h3 className="po-card-title">
-                <Activity size={20} /> Academic Snapshot
+                <Activity size={21} />
+                Academic Snapshot
               </h3>
-              <span className="text-muted" style={{ fontSize: "12px" }}>
-                Auto-synced with Digital Twin
+
+              <span className="po-muted small">
+                Digital Twin Analytics
               </span>
             </div>
 
-            <div className="metric-grid mb-4">
-              <div className="metric-tile">
-                <div className="metric-val text-emerald-400">{overall_stats.mastered_topics}</div>
-                <div className="metric-lbl">Mastered Topics (&gt;85%)</div>
+            <div className="metric-grid">
+
+              <div className="metric-tile metric-teal">
+                <div className="metric-icon">
+                  <Award size={19} />
+                </div>
+
+                <div className="metric-val">
+                  {overall_stats.mastered_topics}
+                </div>
+
+                <div className="metric-lbl">
+                  Mastered Topics
+                </div>
+
+                <div className="metric-sub">
+                  85% and above
+                </div>
               </div>
-              <div className="metric-tile">
-                <div className="metric-val text-blue-400">{overall_stats.proficient_topics}</div>
-                <div className="metric-lbl">Proficient (70-84%)</div>
+
+              <div className="metric-tile metric-blue">
+                <div className="metric-icon">
+                  <TrendingUp size={19} />
+                </div>
+
+                <div className="metric-val">
+                  {overall_stats.proficient_topics}
+                </div>
+
+                <div className="metric-lbl">
+                  Proficient
+                </div>
+
+                <div className="metric-sub">
+                  70–84%
+                </div>
               </div>
-              <div className="metric-tile">
-                <div className="metric-val text-amber-400">{overall_stats.developing_topics}</div>
-                <div className="metric-lbl">Developing (50-69%)</div>
+
+              <div className="metric-tile metric-orange">
+                <div className="metric-icon">
+                  <Activity size={19} />
+                </div>
+
+                <div className="metric-val">
+                  {overall_stats.developing_topics}
+                </div>
+
+                <div className="metric-lbl">
+                  Developing
+                </div>
+
+                <div className="metric-sub">
+                  50–69%
+                </div>
               </div>
-              <div className="metric-tile">
-                <div className="metric-val text-red-400">{overall_stats.struggling_topics}</div>
-                <div className="metric-lbl">Needs Attention</div>
+
+              <div className="metric-tile metric-red">
+                <div className="metric-icon">
+                  <AlertTriangle size={19} />
+                </div>
+
+                <div className="metric-val">
+                  {overall_stats.struggling_topics}
+                </div>
+
+                <div className="metric-lbl">
+                  Needs Attention
+                </div>
+
+                <div className="metric-sub">
+                  Below 50%
+                </div>
               </div>
+
             </div>
 
-            <div className="row g-3">
-              <div className="col-6 col-sm-3">
-                <div className="p-3 bg-dark rounded-3 border border-secondary border-opacity-25">
-                  <div className="text-muted" style={{ fontSize: "11px" }}>TESTS TAKEN</div>
-                  <div className="fs-4 fw-bold text-light font-mono mt-1">
-                    {overall_stats.tests_completed}
-                  </div>
-                </div>
+            {/* Additional Metrics */}
+
+            <div className="additional-metrics">
+
+              <div className="additional-metric">
+                <span>Tests Taken</span>
+
+                <strong>
+                  {overall_stats.tests_completed}
+                </strong>
               </div>
-              <div className="col-6 col-sm-3">
-                <div className="p-3 bg-dark rounded-3 border border-secondary border-opacity-25">
-                  <div className="text-muted" style={{ fontSize: "11px" }}>VIVA SESSIONS</div>
-                  <div className="fs-4 fw-bold text-info font-mono mt-1">
-                    {overall_stats.viva_sessions}
-                  </div>
-                </div>
+
+              <div className="additional-metric">
+                <span>Viva Sessions</span>
+
+                <strong className="text-teal">
+                  {overall_stats.viva_sessions}
+                </strong>
               </div>
-              <div className="col-6 col-sm-3">
-                <div className="p-3 bg-dark rounded-3 border border-secondary border-opacity-25">
-                  <div className="text-muted" style={{ fontSize: "11px" }}>TOTAL TOPICS</div>
-                  <div className="fs-4 fw-bold text-light font-mono mt-1">
-                    {overall_stats.total_topics}
-                  </div>
-                </div>
+
+              <div className="additional-metric">
+                <span>Total Topics</span>
+
+                <strong>
+                  {overall_stats.total_topics}
+                </strong>
               </div>
-              <div className="col-6 col-sm-3">
-                <div className="p-3 bg-dark rounded-3 border border-secondary border-opacity-25">
-                  <div className="text-muted" style={{ fontSize: "11px" }}>READ-ONLY ACCESS</div>
-                  <div className="fs-6 fw-bold text-success mt-1">Active 🛡️</div>
-                </div>
+
+              <div className="additional-metric">
+                <span>Access Mode</span>
+
+                <strong className="text-teal">
+                  Read Only
+                </strong>
               </div>
+
             </div>
           </div>
         </div>
 
-        {/* ================= TOPIC MASTERY HEATMAP GRID ================= */}
-        <div className="heatmap-section">
-          <div className="po-card">
-            <div className="d-flex align-items-start justify-content-between flex-wrap gap-3 mb-3">
-              <div>
-                <h3 className="po-card-title">
-                  <Layers size={20} /> Topic Mastery Heatmap
-                </h3>
-                <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                  Visual topic matrix color-coded by student performance level
-                </p>
-              </div>
+        {/* =========================================
+            TOPIC HEATMAP
+        ========================================= */}
 
-              <div className="d-flex flex-column gap-2">
-                <div className="d-flex align-items-center gap-2 flex-wrap">
-                  <span className="text-muted" style={{ fontSize: "12px" }}>
-                    <Filter size={12} className="me-1" /> Subject:
-                  </span>
-                  {subjectOptions.map((subj) => (
-                    <button
-                      key={subj}
-                      type="button"
-                      className={`filter-pill-btn ${filterSubject === subj ? "active" : ""}`}
-                      onClick={() => setFilterSubject(subj)}
-                    >
-                      {subj}
-                    </button>
-                  ))}
-                </div>
-                <div className="d-flex align-items-center gap-2 flex-wrap">
-                  <span className="text-muted" style={{ fontSize: "12px" }}>
-                    <Filter size={12} className="me-1" /> Status:
-                  </span>
-                  {STATUS_FILTERS.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      className={`filter-pill-btn ${filterStatus === s ? "active" : ""}`}
-                      onClick={() => setFilterStatus(s)}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </div>
+        <div className="po-card heatmap-section">
+
+          <div className="po-card-header heatmap-heading">
+            <div>
+              <h3 className="po-card-title">
+                <Layers size={21} />
+                Topic Mastery Heatmap
+              </h3>
+
+              <p className="po-muted small mb-0 mt-2">
+                Explore topic-wise student performance
+              </p>
             </div>
 
-            {filteredHeatmap.length === 0 ? (
-              <p className="text-muted mb-0 mt-3" style={{ fontSize: "13px" }}>
+            <span className="topic-count">
+              {filteredHeatmap.length} Topics
+            </span>
+          </div>
+
+          {/* Subject Filters */}
+
+          <div className="filter-section">
+            <div className="filter-label">
+              <Filter size={14} />
+              Subject
+            </div>
+
+            <div className="filter-list">
+              {subjectOptions.map((subject) => (
+                <button
+                  key={subject}
+                  type="button"
+                  className={`filter-pill-btn ${
+                    filterSubject === subject
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() =>
+                    setFilterSubject(subject)
+                  }
+                >
+                  {subject}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Status Filters */}
+
+          <div className="filter-section">
+            <div className="filter-label">
+              <Filter size={14} />
+              Performance
+            </div>
+
+            <div className="filter-list">
+              {STATUS_FILTERS.map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  className={`filter-pill-btn ${
+                    filterStatus === status
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() =>
+                    setFilterStatus(status)
+                  }
+                >
+                  {status}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Heatmap Cards */}
+
+          {filteredHeatmap.length === 0 ? (
+            <div className="po-empty-state">
+              <Layers size={30} />
+
+              <p>
                 No topics match the selected filters.
               </p>
-            ) : (
-              <div className="heatmap-grid">
-                {filteredHeatmap.map((tile) => {
-                  const score = toPercent(tile.score);
-                  const color = tile.color || colorFromScore(score);
-                  return (
-                    <div
-                      key={`${tile.subject}-${tile.topic}`}
-                      className="heatmap-tile"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setActiveTopicModal(tile)}
-                      onKeyDown={onKeyActivate(() => setActiveTopicModal(tile))}
-                    >
-                      <div className="heatmap-tile-header">
-                        <span className="heatmap-subj">{tile.subject}</span>
-                        <span className="heatmap-score" style={{ color }}>
-                          {score}%
-                        </span>
-                      </div>
-                      <div className="heatmap-topic">{tile.topic}</div>
-                      <div className="heatmap-bar-bg">
-                        <div
-                          className="heatmap-bar-fill"
-                          style={{ width: `${score}%`, backgroundColor: color }}
-                        />
-                      </div>
+            </div>
+          ) : (
+            <div className="heatmap-grid">
+              {filteredHeatmap.map((tile, index) => {
+                const score = toPercent(tile.score);
+
+                const color =
+                  colorFromScore(score);
+
+                return (
+                  <div
+                    key={`${tile.subject}-${tile.topic}-${index}`}
+                    className="heatmap-tile"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setActiveTopicModal(tile)
+                    }
+                    onKeyDown={onKeyActivate(() =>
+                      setActiveTopicModal(tile)
+                    )}
+                  >
+                    <div className="heatmap-tile-header">
+                      <span className="heatmap-subj">
+                        {tile.subject}
+                      </span>
+
+                      <span
+                        className="heatmap-score"
+                        style={{ color }}
+                      >
+                        {score.toFixed(0)}%
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+
+                    <div className="heatmap-topic">
+                      {tile.topic}
+                    </div>
+
+                    <div className="heatmap-bar-bg">
+                      <div
+                        className="heatmap-bar-fill"
+                        style={{
+                          width: `${score}%`,
+                          backgroundColor: color,
+                        }}
+                      />
+                    </div>
+
+                    <div className="heatmap-status">
+                      {statusFromScore(score)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Legend */}
+
+          <div className="heatmap-legend">
+            <span>
+              <i className="legend-dot teal-dot" />
+              Mastered
+            </span>
+
+            <span>
+              <i className="legend-dot blue-dot" />
+              Proficient
+            </span>
+
+            <span>
+              <i className="legend-dot orange-dot" />
+              Developing
+            </span>
+
+            <span>
+              <i className="legend-dot red-dot" />
+              Needs Attention
+            </span>
           </div>
         </div>
 
-        {/* ================= SUBJECT BREAKDOWN + TRAJECTORY ================= */}
+        {/* =========================================
+            SUBJECT BREAKDOWN + TRAJECTORY
+        ========================================= */}
+
         <div className="row g-4 mb-4">
+
+          {/* Subject Breakdown */}
+
           <div className="col-12 col-lg-7">
             <div className="po-card h-100">
+
               <div className="po-card-header">
                 <h3 className="po-card-title">
-                  <BookOpen size={20} /> Subject &amp; Topic Breakdown
+                  <BookOpen size={21} />
+                  Subject & Topic Breakdown
                 </h3>
-                <span className="text-muted" style={{ fontSize: "12px" }}>
-                  Click to inspect topics
+
+                <span className="po-muted small">
+                  Click to expand
                 </span>
               </div>
 
               {subject_progress.length === 0 && (
-                <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                  No subject progress recorded yet.
-                </p>
+                <div className="po-empty-state">
+                  <BookOpen size={30} />
+
+                  <p>
+                    No subject progress recorded yet.
+                  </p>
+                </div>
               )}
 
-              {subject_progress.map((subj) => {
-                const isOpen = !!expandedSubjects[subj.name];
+              {subject_progress.map((subject) => {
+                const isOpen =
+                  !!expandedSubjects[subject.name];
+
+                const subjectScore =
+                  toPercent(subject.average_score);
+
                 return (
-                  <div key={subj.name} className="subject-accordion-item">
+                  <div
+                    key={subject.name}
+                    className="subject-accordion-item"
+                  >
                     <div
                       className="subject-accordion-header"
                       role="button"
                       tabIndex={0}
                       aria-expanded={isOpen}
-                      onClick={() => toggleSubjectExpand(subj.name)}
-                      onKeyDown={onKeyActivate(() => toggleSubjectExpand(subj.name))}
+                      onClick={() =>
+                        toggleSubjectExpand(subject.name)
+                      }
+                      onKeyDown={onKeyActivate(() =>
+                        toggleSubjectExpand(subject.name)
+                      )}
                     >
                       <div className="subject-info">
-                        <span className="subject-name-txt">{subj.name}</span>
-                        <span
-                          className="badge bg-dark text-info border border-info border-opacity-25"
-                          style={{ fontSize: "11px" }}
-                        >
-                          {subj.mastered_topics}/{subj.total_topics} Mastered
-                        </span>
+                        <div className="subject-icon">
+                          <BookOpen size={18} />
+                        </div>
+
+                        <div>
+                          <div className="subject-name-txt">
+                            {subject.name}
+                          </div>
+
+                          <span className="subject-topic-count">
+                            {subject.mastered_topics}/
+                            {subject.total_topics} Mastered
+                          </span>
+                        </div>
                       </div>
 
-                      <div className="d-flex align-items-center gap-3">
+                      <div className="subject-right">
                         <span
-                          className="fw-bold font-mono"
-                          style={{ fontSize: "16px", color: "#38BDF8" }}
+                          className="subject-score"
+                          style={{
+                            color: colorFromScore(subjectScore),
+                          }}
                         >
-                          {subj.average_score}%
+                          {subjectScore}%
                         </span>
+
                         {isOpen ? (
-                          <ChevronUp size={18} className="text-muted" />
+                          <ChevronUp size={19} />
                         ) : (
-                          <ChevronDown size={18} className="text-muted" />
+                          <ChevronDown size={19} />
                         )}
                       </div>
                     </div>
 
                     {isOpen && (
-                      <div
-                        className="border-top border-secondary border-opacity-25"
-                        style={{ overflowX: "auto" }}
-                      >
+                      <div className="subject-table-wrapper">
                         <table className="topic-row-table">
                           <thead>
                             <tr>
                               <th>Topic</th>
-                              <th>Mastery Score</th>
-                              <th>Questions Answered</th>
+                              <th>Mastery</th>
+                              <th>Questions</th>
                               <th>Status</th>
                             </tr>
                           </thead>
+
                           <tbody>
-                            {subj.topics?.map((topItem) => {
-                              const pct = toPercent(topItem.percentage);
-                              return (
-                                <tr key={topItem.topic}>
-                                  <td className="fw-semibold text-light">{topItem.topic}</td>
-                                  <td>
-                                    <div className="d-flex align-items-center gap-2">
-                                      <span className="font-mono fw-bold">{pct}%</span>
-                                      <div className="heatmap-bar-bg" style={{ width: "60px" }}>
-                                        <div
-                                          className="heatmap-bar-fill"
-                                          style={{
-                                            width: `${pct}%`,
-                                            backgroundColor: topItem.color || colorFromScore(pct),
-                                          }}
-                                        />
+                            {subject.topics?.map(
+                              (topic) => {
+                                const percentage =
+                                  toPercent(topic.percentage);
+
+                                return (
+                                  <tr key={topic.topic}>
+                                    <td className="topic-table-name">
+                                      {topic.topic}
+                                    </td>
+
+                                    <td>
+                                      <div className="table-score">
+                                        <span>
+                                          {percentage.toFixed(0)}%
+                                        </span>
+
+                                        <div className="heatmap-bar-bg table-progress">
+                                          <div
+                                            className="heatmap-bar-fill"
+                                            style={{
+                                              width: `${percentage}%`,
+                                              backgroundColor:
+                                                colorFromScore(
+                                                  percentage
+                                                ),
+                                            }}
+                                          />
+                                        </div>
                                       </div>
-                                    </div>
-                                  </td>
-                                  <td className="text-muted font-mono">
-                                    {topItem.correct_answers} / {topItem.total_questions}
-                                  </td>
-                                  <td>
-                                    <span
-                                      className={`pill-badge ${getStatusBadgeClass(
-                                        topItem.status
-                                      )}`}
-                                    >
-                                      {topItem.status}
-                                    </span>
-                                  </td>
-                                </tr>
-                              );
-                            })}
+                                    </td>
+
+                                    <td>
+                                      {topic.correct_answers} /{" "}
+                                      {topic.total_questions}
+                                    </td>
+
+                                    <td>
+                                      <span
+                                        className={`pill-badge ${getStatusBadgeClass(
+                                          topic.status
+                                        )}`}
+                                      >
+                                        {topic.status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              }
+                            )}
                           </tbody>
                         </table>
                       </div>
@@ -687,86 +1315,160 @@ export default function ParentsOverview() {
             </div>
           </div>
 
+          {/* Trajectory + Struggles */}
+
           <div className="col-12 col-lg-5">
-            <div className="po-card h-100 d-flex flex-column gap-4">
-              <div>
-                <h3 className="po-card-title mb-3">
-                  <TrendingUp size={20} /> Mastery Trajectory
+            <div className="po-card h-100">
+
+              {/* Mastery Trajectory */}
+
+              <div className="po-card-header">
+                <h3 className="po-card-title">
+                  <TrendingUp size={21} />
+                  Mastery Trajectory
                 </h3>
-                {history_timeline.length === 0 ? (
-                  <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                    Trajectory will appear after a few weeks of activity.
-                  </p>
-                ) : (
-                  <div style={{ height: "180px", width: "100%" }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={history_timeline}>
-                        <defs>
-                          <linearGradient id="colorMastery" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10B981" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#10B981" stopOpacity={0} />
-                          </linearGradient>
-                        </defs>
-                        <XAxis dataKey="week" stroke="#64748B" fontSize={11} />
-                        {/* Full 0-100 range so scores under 50 are never clipped */}
-                        <YAxis domain={[0, 100]} stroke="#64748B" fontSize={11} />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: "#1E293B",
-                            borderColor: "#334155",
-                            borderRadius: "8px",
-                            color: "#F8FAFC",
-                          }}
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="mastery"
-                          stroke="#10B981"
-                          strokeWidth={3}
-                          fillOpacity={1}
-                          fill="url(#colorMastery)"
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
               </div>
 
-              <div className="pt-2 border-top border-secondary border-opacity-25">
-                <h3 className="po-card-title mb-3 text-amber-400">
-                  <AlertTriangle size={20} style={{ color: "#FBBF24" }} /> Key Areas for
-                  Improvement
-                </h3>
-                {struggles.length === 0 && (
-                  <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                    No weak areas detected.
+              {history_timeline.length === 0 ? (
+                <div className="po-empty-state">
+                  <TrendingUp size={28} />
+
+                  <p>
+                    Trajectory will appear after sufficient learning activity.
                   </p>
-                )}
-                {struggles.map((st) => (
-                  <div
-                    key={`${st.subject}-${st.topic}`}
-                    className="struggle-row p-3 mb-2 rounded-3 bg-dark d-flex align-items-center justify-content-between"
+                </div>
+              ) : (
+                <div className="trajectory-chart">
+                  <ResponsiveContainer
+                    width="100%"
+                    height="100%"
                   >
-                    <div>
-                      <div className="fw-semibold text-light" style={{ fontSize: "14px" }}>
-                        {st.topic}
+                    <AreaChart data={history_timeline}>
+                      <defs>
+                        <linearGradient
+                          id="masteryGradient"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="5%"
+                            stopColor="#14B8A6"
+                            stopOpacity={0.4}
+                          />
+
+                          <stop
+                            offset="95%"
+                            stopColor="#14B8A6"
+                            stopOpacity={0}
+                          />
+                        </linearGradient>
+                      </defs>
+
+                      <XAxis
+                        dataKey="week"
+                        stroke="#94A3B8"
+                        fontSize={11}
+                      />
+
+                      <YAxis
+                        domain={[0, 100]}
+                        stroke="#94A3B8"
+                        fontSize={11}
+                      />
+
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#1E293B",
+                          border: "1px solid #14B8A6",
+                          borderRadius: "10px",
+                          color: "#F8FAFC",
+                        }}
+                      />
+
+                      <Area
+                        type="monotone"
+                        dataKey="mastery"
+                        stroke="#14B8A6"
+                        strokeWidth={3}
+                        fill="url(#masteryGradient)"
+                        fillOpacity={1}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+
+              {/* Struggle Areas */}
+
+              <div className="struggle-section">
+                <h3 className="po-card-title struggle-heading">
+                  <AlertTriangle size={21} />
+                  Key Areas for Improvement
+                </h3>
+
+                {struggles.length === 0 && (
+                  <div className="po-empty-state">
+                    <ShieldCheck size={28} />
+
+                    <p>
+                      No weak areas detected.
+                    </p>
+                  </div>
+                )}
+
+                {struggles.map((item, index) => (
+                  <div
+                    key={`${item.subject}-${item.topic}-${index}`}
+                    className="struggle-row"
+                  >
+                    <div className="struggle-icon">
+                      <AlertTriangle size={17} />
+                    </div>
+
+                    <div className="struggle-info">
+                      <div className="struggle-topic">
+                        {item.topic}
                       </div>
-                      <div className="text-muted" style={{ fontSize: "12px" }}>
-                        Subject: {st.subject}
+
+                      <div className="struggle-subject">
+                        {item.subject}
                       </div>
                     </div>
-                    <span className="pill-badge st-attention">
-                      {Math.round(toPercent(st.mastery_score))}% Mastery
+
+                    <span className="struggle-score">
+                      {Math.round(
+                        toPercent(item.mastery_score)
+                      )}%
                     </span>
                   </div>
                 ))}
               </div>
+
             </div>
           </div>
         </div>
+
+        {/* =========================================
+            FOOTER INFO
+        ========================================= */}
+
+        <div className="po-footer">
+          <ShieldCheck size={16} />
+
+          <span>
+            Guardian access is read-only. Student learning
+            records are displayed from the connected account.
+          </span>
+        </div>
+
       </div>
 
-      {/* ================= TOPIC DETAIL MODAL ================= */}
+      {/* =========================================
+          TOPIC DETAIL MODAL
+      ========================================= */}
+
       {activeTopicModal && (
         <div
           className="po-modal-backdrop"
@@ -778,7 +1480,7 @@ export default function ParentsOverview() {
             role="dialog"
             aria-modal="true"
             aria-label={`${activeTopicModal.topic} details`}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
           >
             <button
               type="button"
@@ -786,37 +1488,83 @@ export default function ParentsOverview() {
               aria-label="Close"
               onClick={() => setActiveTopicModal(null)}
             >
-              <X size={18} />
+              <X size={19} />
             </button>
+
             {(() => {
-              const t = activeTopicModal;
-              const score = toPercent(t.score);
-              const color = t.color || colorFromScore(score);
+              const topic = activeTopicModal;
+
+              const score = toPercent(topic.score);
+
+              const status =
+                topic.status ||
+                statusFromScore(score);
+
+              const color =
+                colorFromScore(score);
+
               return (
                 <>
-                  <div className="heatmap-subj mb-1">{t.subject}</div>
-                  <h4 className="text-light mb-3">{t.topic}</h4>
-                  <div className="d-flex align-items-center gap-3 mb-3">
-                    <span className="gauge-number" style={{ color }}>
-                      {score}%
+                  <div className="modal-topic-subject">
+                    {topic.subject}
+                  </div>
+
+                  <h3 className="modal-topic-title">
+                    {topic.topic}
+                  </h3>
+
+                  <div className="modal-score-row">
+                    <span
+                      className="modal-score"
+                      style={{ color }}
+                    >
+                      {score.toFixed(0)}%
                     </span>
-                    <span className={`pill-badge ${getStatusBadgeClass(t.status || statusFromScore(score))}`}>
-                      {t.status || statusFromScore(score)}
+
+                    <span
+                      className={`pill-badge ${getStatusBadgeClass(
+                        status
+                      )}`}
+                    >
+                      {status}
                     </span>
                   </div>
-                  <div className="heatmap-bar-bg mb-3">
+
+                  <div className="heatmap-bar-bg modal-progress">
                     <div
                       className="heatmap-bar-fill"
-                      style={{ width: `${score}%`, backgroundColor: color }}
+                      style={{
+                        width: `${score}%`,
+                        backgroundColor: color,
+                      }}
                     />
                   </div>
-                  {(t.correct_answers != null || t.total_questions != null) && (
-                    <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                      Questions answered correctly:{" "}
-                      <strong className="text-light">
-                        {t.correct_answers ?? "—"} / {t.total_questions ?? "—"}
-                      </strong>
-                    </p>
+
+                  <div className="modal-detail-grid">
+                    <div>
+                      <span>Subject</span>
+                      <strong>{topic.subject}</strong>
+                    </div>
+
+                    <div>
+                      <span>Mastery</span>
+                      <strong>{score.toFixed(0)}%</strong>
+                    </div>
+                  </div>
+
+                  {(topic.correct_answers != null ||
+                    topic.total_questions != null) && (
+                    <div className="modal-question-info">
+                      <BookOpen size={17} />
+
+                      <span>
+                        Correct Answers:{" "}
+                        <strong>
+                          {topic.correct_answers ?? "—"} /{" "}
+                          {topic.total_questions ?? "—"}
+                        </strong>
+                      </span>
+                    </div>
                   )}
                 </>
               );
@@ -828,199 +1576,1238 @@ export default function ParentsOverview() {
   );
 }
 
+// ======================================================
+// NAVY + TEAL + ORANGE + BLUE THEME
+// ======================================================
+
 const STYLES = `
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
 
 .po-root {
+  --navy: #0F172A;
+  --navy-light: #1E293B;
+  --deep-teal: #102A35;
+  --teal: #14B8A6;
+  --light-teal: #5EEAD4;
+  --orange: #F97316;
+  --blue: #3B82F6;
+  --white: #F8FAFC;
+  --muted: #94A3B8;
+  --border: rgba(94, 234, 212, 0.16);
+
   font-family: 'Plus Jakarta Sans', sans-serif;
-  background: #0B0F19;
-  background-image:
-    radial-gradient(circle at 15% 15%, rgba(59, 130, 246, 0.08) 0%, transparent 40%),
-    radial-gradient(circle at 85% 85%, rgba(16, 185, 129, 0.06) 0%, transparent 40%);
-  color: #E2E8F0;
+  background:
+    radial-gradient(circle at 10% 10%, rgba(20,184,166,.09), transparent 35%),
+    radial-gradient(circle at 90% 90%, rgba(249,115,22,.06), transparent 35%),
+    #0F172A;
+  color: var(--white);
   min-height: 100vh;
-  padding: 24px 20px 60px;
+  padding: 26px 20px 50px;
   box-sizing: border-box;
 }
-.po-container { max-width: 1240px; margin: 0 auto; }
 
-/* Utility classes (the original used Tailwind names that Bootstrap doesn't provide) */
-.text-emerald-400 { color: #34D399 !important; }
-.text-blue-400 { color: #60A5FA !important; }
-.text-amber-400 { color: #FBBF24 !important; }
-.text-red-400 { color: #F87171 !important; }
-.font-mono { font-family: 'JetBrains Mono', monospace; }
+.po-root * {
+  box-sizing: border-box;
+}
+
+.po-container {
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+.po-root .text-teal {
+  color: #5EEAD4 !important;
+}
+
+.po-root .text-orange {
+  color: #FDBA74 !important;
+}
+
+.po-root .po-muted {
+  color: #94A3B8 !important;
+}
+
+.po-root .font-mono {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* LOADING */
+
+.po-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.po-loading h4 {
+  color: #F8FAFC;
+  font-weight: 700;
+}
+
+.po-loading p {
+  color: #94A3B8;
+  font-size: 14px;
+}
+
+.po-spinner {
+  width: 45px;
+  height: 45px;
+  color: #14B8A6;
+  border-width: 3px;
+}
+
+.po-empty-card {
+  width: 100%;
+  max-width: 560px;
+}
+
+.po-primary-icon {
+  color: #5EEAD4;
+}
+
+/* HEADER */
 
 .guardian-portal-bar {
-  background: rgba(30, 41, 59, 0.7);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(51, 65, 85, 0.7);
-  border-radius: 16px;
-  padding: 16px 24px;
-  margin-bottom: 24px;
+  background: linear-gradient(135deg, #1E293B, #102A35);
+  border: 1px solid rgba(20,184,166,.3);
+  border-radius: 17px;
+  padding: 17px 22px;
+  margin-bottom: 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+  box-shadow: 0 6px 22px rgba(0,0,0,.2);
 }
+
 .portal-badge {
-  display: inline-flex; align-items: center; gap: 8px;
-  background: rgba(16, 185, 129, 0.15); color: #34D399;
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
-  padding: 6px 14px; border-radius: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(20,184,166,.15);
+  color: #5EEAD4;
+  border: 1px solid rgba(20,184,166,.35);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  padding: 8px 14px;
+  border-radius: 30px;
 }
+
 .read-only-tag {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: rgba(148, 163, 184, 0.1); color: #94A3B8;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(148,163,184,.1);
+  color: #CBD5E1;
+  border: 1px solid rgba(148,163,184,.2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-radius: 9px;
+}
+
+.student-info-header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.student-avatar {
+  width: 39px;
+  height: 39px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #5EEAD4;
+  background: rgba(20,184,166,.14);
+  border: 1px solid rgba(20,184,166,.3);
+}
+
+.student-header-name {
+  color: #F8FAFC;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.student-header-sub {
+  color: #94A3B8;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+/* ALERT */
+
+.po-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 16px;
+  margin-bottom: 20px;
+  border-radius: 11px;
+  background: rgba(249,115,22,.1);
+  border: 1px solid rgba(249,115,22,.3);
+  color: #FDBA74;
+  font-size: 13px;
+}
+
+/* CARDS */
+
+.po-card {
+  background: linear-gradient(145deg, #1E293B, #102A35);
+  border: 1px solid var(--border);
+  border-radius: 17px;
+  padding: 23px;
+  box-shadow: 0 5px 22px rgba(0,0,0,.22);
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+  transition: border-color .25s ease, box-shadow .25s ease;
+}
+
+.po-card:hover {
+  border-color: rgba(20,184,166,.38);
+  box-shadow: 0 9px 28px rgba(20,184,166,.07);
+}
+
+.po-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 21px;
+  flex-wrap: wrap;
+}
+
+.po-card-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #F8FAFC;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.po-card-title svg {
+  color: #5EEAD4;
+  flex-shrink: 0;
 }
 
 .po-grid-top {
-  display: grid; grid-template-columns: 340px 1fr; gap: 20px; margin-bottom: 24px;
-}
-@media (max-width: 992px) { .po-grid-top { grid-template-columns: 1fr; } }
-
-.po-card {
-  background: #111827; border: 1px solid #1F2937; border-radius: 16px; padding: 24px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3); position: relative; overflow: hidden;
-}
-.po-card-glass {
-  background: rgba(17, 24, 39, 0.85); backdrop-filter: blur(8px);
-  border: 1px solid rgba(31, 41, 55, 0.9);
-}
-.po-card-header {
-  display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;
-}
-.po-card-title {
-  font-size: 18px; font-weight: 700; color: #F8FAFC;
-  display: flex; align-items: center; gap: 10px; margin: 0;
-}
-.po-card-title svg { color: #38BDF8; }
-
-.metric-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px;
-}
-.metric-tile {
-  background: #1E293B; border: 1px solid #334155; border-radius: 12px; padding: 14px 16px;
-}
-.metric-val {
-  font-size: 26px; font-weight: 800; color: #F8FAFC;
-  font-family: 'JetBrains Mono', monospace; line-height: 1.1;
-}
-.metric-lbl { font-size: 12px; color: #94A3B8; font-weight: 500; margin-top: 4px; }
-
-.gauge-container {
-  position: relative; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; padding: 10px 0;
-}
-.gauge-center {
-  position: absolute; top: 50%; left: 50%;
-  transform: translate(-50%, -50%); text-align: center;
-}
-.gauge-number {
-  font-size: 38px; font-weight: 800; color: #F8FAFC;
-  font-family: 'JetBrains Mono', monospace; line-height: 1;
-}
-.gauge-grade {
-  display: inline-block; margin-top: 6px; background: #10B981; color: #064E3B;
-  font-weight: 800; font-size: 13px; padding: 3px 12px; border-radius: 12px;
+  display: grid;
+  grid-template-columns: 340px minmax(0,1fr);
+  gap: 20px;
+  margin-bottom: 22px;
 }
 
-.heatmap-section { margin-bottom: 24px; }
-.heatmap-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 12px; margin-top: 16px;
+@media(max-width: 992px) {
+  .po-grid-top {
+    grid-template-columns: 1fr;
+  }
 }
-.heatmap-tile {
-  background: #1E293B; border: 1px solid #334155; border-radius: 12px; padding: 14px;
-  cursor: pointer; transition: all 0.2s ease; position: relative;
-}
-.heatmap-tile:hover, .heatmap-tile:focus-visible {
-  transform: translateY(-2px); border-color: #64748B;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); outline: none;
-}
-.heatmap-tile-header {
-  display: flex; justify-content: space-between; align-items: flex-start;
-  gap: 6px; margin-bottom: 8px;
-}
-.heatmap-subj {
-  font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
-  color: #94A3B8; font-weight: 600;
-}
-.heatmap-score { font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 700; }
-.heatmap-topic {
-  font-size: 13px; font-weight: 600; color: #E2E8F0; line-height: 1.3; margin-bottom: 8px;
-}
-.heatmap-bar-bg { height: 6px; width: 100%; background: #0F172A; border-radius: 4px; overflow: hidden; }
-.heatmap-bar-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
 
-.subject-accordion-item {
-  background: #1E293B; border: 1px solid #334155; border-radius: 14px;
-  margin-bottom: 12px; overflow: hidden; transition: border-color 0.2s ease;
-}
-.subject-accordion-item:hover { border-color: #475569; }
-.subject-accordion-header {
-  padding: 16px 20px; display: flex; align-items: center;
-  justify-content: space-between; cursor: pointer; user-select: none;
-}
-.subject-accordion-header:focus-visible { outline: 2px solid #38BDF8; outline-offset: -2px; }
-.subject-info { display: flex; align-items: center; gap: 14px; }
-.subject-name-txt { font-size: 16px; font-weight: 700; color: #F8FAFC; }
-
-.topic-row-table { width: 100%; border-collapse: collapse; }
-.topic-row-table th {
-  font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94A3B8;
-  padding: 12px 16px; border-bottom: 1px solid #334155; text-align: left; background: #111827;
-}
-.topic-row-table td {
-  padding: 12px 16px; border-bottom: 1px solid #1E293B; font-size: 13.5px; color: #E2E8F0;
-}
-.topic-row-table tr:last-child td { border-bottom: none; }
+/* AI SUMMARY */
 
 .ai-insight-box {
-  background: linear-gradient(135deg, rgba(30, 41, 59, 0.9) 0%, rgba(15, 23, 42, 0.95) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 16px;
-  padding: 20px 24px; margin-bottom: 24px; position: relative;
+  background: linear-gradient(120deg, #1E293B, #102A35);
+  border: 1px solid rgba(20,184,166,.32);
+  border-radius: 17px;
+  padding: 21px 24px;
+  margin-bottom: 22px;
+  position: relative;
+  overflow: hidden;
 }
+
 .ai-insight-box::before {
-  content: ''; position: absolute; top: 0; left: 0; width: 4px; height: 100%;
-  background: #38BDF8; border-radius: 4px 0 0 4px;
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 4px;
+  height: 100%;
+  background: linear-gradient(#14B8A6, #F97316);
+}
+
+.ai-insight-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ai-icon-box {
+  width: 39px;
+  height: 39px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #5EEAD4;
+  background: rgba(20,184,166,.13);
+}
+
+.ai-insight-header h3 {
+  color: #F8FAFC;
+  font-size: 15px;
+  font-weight: 800;
+  margin: 0;
+}
+
+.ai-insight-header span {
+  color: #94A3B8;
+  font-size: 11px;
+}
+
+.ai-updated {
+  background: rgba(20,184,166,.13);
+  color: #5EEAD4 !important;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(20,184,166,.22);
+}
+
+.ai-summary-text {
+  color: #CBD5E1;
+  font-size: 13.5px;
+  line-height: 1.8;
+  margin: 18px 0;
+}
+
+.ai-insight-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 25px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(148,163,184,.15);
+}
+
+.ai-insight-bottom div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ai-insight-bottom span {
+  color: #94A3B8;
+  font-size: 11px;
+}
+
+.ai-insight-bottom strong {
+  font-size: 13px;
+}
+
+/* LIVE TAG */
+
+.live-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #5EEAD4;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  background: #14B8A6;
+  border-radius: 50%;
+  box-shadow: 0 0 9px rgba(20,184,166,.8);
+}
+
+/* MASTERY GAUGE */
+
+.gauge-container {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 0;
+}
+
+.gauge-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%,-50%);
+  text-align: center;
+  pointer-events: none;
+}
+
+.gauge-number {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 36px;
+  font-weight: 800;
+  color: #5EEAD4;
+  line-height: 1.1;
+}
+
+.gauge-caption {
+  color: #94A3B8;
+  font-size: 11px;
+  margin-top: 5px;
+}
+
+.gauge-grade {
+  display: table;
+  margin: -2px auto 0;
+  padding: 7px 15px;
+  background: rgba(20,184,166,.15);
+  border: 1px solid rgba(20,184,166,.35);
+  border-radius: 20px;
+  color: #5EEAD4;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+/* METRICS */
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 12px;
+}
+
+.metric-tile {
+  padding: 15px;
+  background: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 13px;
+  transition: all .25s ease;
+  min-width: 0;
+}
+
+.metric-tile:hover {
+  transform: translateY(-4px);
+  border-color: #14B8A6;
+}
+
+.metric-icon {
+  margin-bottom: 10px;
+}
+
+.metric-teal .metric-icon,
+.metric-teal .metric-val {
+  color: #5EEAD4;
+}
+
+.metric-blue .metric-icon,
+.metric-blue .metric-val {
+  color: #60A5FA;
+}
+
+.metric-orange .metric-icon,
+.metric-orange .metric-val {
+  color: #FB923C;
+}
+
+.metric-red .metric-icon,
+.metric-red .metric-val {
+  color: #F87171;
+}
+
+.metric-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 25px;
+  font-weight: 800;
+}
+
+.metric-lbl {
+  color: #E2E8F0;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 3px;
+}
+
+.metric-sub {
+  color: #64748B;
+  font-size: 10px;
+  margin-top: 5px;
+}
+
+.additional-metrics {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 10px;
+  margin-top: 17px;
+}
+
+.additional-metric {
+  background: rgba(15,23,42,.8);
+  border: 1px solid rgba(148,163,184,.13);
+  border-radius: 11px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.additional-metric span {
+  display: block;
+  color: #94A3B8;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.additional-metric strong {
+  display: block;
+  color: #F8FAFC;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 17px;
+  margin-top: 5px;
+}
+
+/* HEATMAP */
+
+.heatmap-section {
+  margin-bottom: 22px;
+}
+
+.heatmap-heading {
+  align-items: flex-start;
+}
+
+.topic-count {
+  color: #5EEAD4;
+  background: rgba(20,184,166,.12);
+  border: 1px solid rgba(20,184,166,.25);
+  border-radius: 20px;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.filter-section {
+  margin: 16px 0;
+}
+
+.filter-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #94A3B8;
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 9px;
+}
+
+.filter-label svg {
+  color: #5EEAD4;
+}
+
+.filter-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
 .filter-pill-btn {
-  background: #1E293B; border: 1px solid #334155; color: #94A3B8;
-  font-size: 12px; font-weight: 600; padding: 6px 14px; border-radius: 20px;
-  cursor: pointer; transition: all 0.15s ease;
+  background: #0F172A;
+  border: 1px solid #334155;
+  color: #CBD5E1;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 7px 13px;
+  border-radius: 22px;
+  cursor: pointer;
+  transition: all .2s ease;
 }
-.filter-pill-btn:hover { color: #F8FAFC; border-color: #64748B; }
-.filter-pill-btn.active { background: #3B82F6; border-color: #3B82F6; color: #FFFFFF; }
+
+.filter-pill-btn:hover {
+  background: #F97316;
+  color: #FFFFFF;
+  border-color: #F97316;
+  transform: translateY(-1px);
+}
+
+.filter-pill-btn.active {
+  background: #14B8A6;
+  color: #042F2E;
+  border-color: #14B8A6;
+}
+
+.heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(165px,1fr));
+  gap: 12px;
+  margin-top: 19px;
+}
+
+.heatmap-tile {
+  background: #0F172A;
+  border: 1px solid rgba(94,234,212,.17);
+  border-radius: 13px;
+  padding: 14px;
+  cursor: pointer;
+  transition: all .25s ease;
+}
+
+.heatmap-tile:hover,
+.heatmap-tile:focus-visible {
+  transform: translateY(-4px);
+  background: linear-gradient(145deg,#F97316,#EA580C);
+  border-color: #FB923C;
+  box-shadow: 0 9px 23px rgba(249,115,22,.2);
+  outline: none;
+}
+
+.heatmap-tile-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.heatmap-subj {
+  color: #5EEAD4;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+
+.heatmap-score {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.heatmap-topic {
+  color: #F8FAFC;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  min-height: 36px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.heatmap-tile:hover .heatmap-subj,
+.heatmap-tile:hover .heatmap-score,
+.heatmap-tile:hover .heatmap-topic {
+  color: #FFFFFF !important;
+}
+
+.heatmap-bar-bg {
+  width: 100%;
+  height: 6px;
+  background: #334155;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.heatmap-bar-fill {
+  height: 100%;
+  border-radius: 10px;
+  transition: width .4s ease;
+}
+
+.heatmap-status {
+  color: #94A3B8;
+  font-size: 10px;
+  margin-top: 9px;
+  font-weight: 600;
+}
+
+.heatmap-tile:hover .heatmap-status {
+  color: #FFFFFF;
+}
+
+.heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 17px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(148,163,184,.13);
+}
+
+.heatmap-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #94A3B8;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.teal-dot { background: #14B8A6; }
+.blue-dot { background: #3B82F6; }
+.orange-dot { background: #F97316; }
+.red-dot { background: #EF4444; }
+
+/* EMPTY STATE */
+
+.po-empty-state {
+  padding: 28px 12px;
+  text-align: center;
+  color: #64748B;
+}
+
+.po-empty-state svg {
+  color: #5EEAD4;
+  margin-bottom: 10px;
+}
+
+.po-empty-state p {
+  font-size: 12px;
+  margin: 0;
+}
+
+/* SUBJECT ACCORDION */
+
+.subject-accordion-item {
+  background: #0F172A;
+  border: 1px solid rgba(94,234,212,.15);
+  border-radius: 13px;
+  margin-bottom: 11px;
+  overflow: hidden;
+  transition: border-color .2s ease;
+}
+
+.subject-accordion-item:hover {
+  border-color: rgba(20,184,166,.5);
+}
+
+.subject-accordion-header {
+  padding: 15px 17px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subject-accordion-header:hover {
+  background: rgba(20,184,166,.06);
+}
+
+.subject-accordion-header:focus-visible {
+  outline: 2px solid #14B8A6;
+  outline-offset: -2px;
+}
+
+.subject-info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.subject-icon {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: rgba(20,184,166,.12);
+  color: #5EEAD4;
+}
+
+.subject-name-txt {
+  color: #F8FAFC;
+  font-size: 13px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.subject-topic-count {
+  display: block;
+  color: #94A3B8;
+  font-size: 10px;
+  margin-top: 3px;
+}
+
+.subject-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #94A3B8;
+  flex-shrink: 0;
+}
+
+.subject-score {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+/* TABLE */
+
+.subject-table-wrapper {
+  overflow-x: auto;
+  border-top: 1px solid #334155;
+}
+
+.topic-row-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+}
+
+.topic-row-table th {
+  padding: 12px;
+  background: #102A35;
+  color: #5EEAD4;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.topic-row-table td {
+  padding: 12px;
+  border-bottom: 1px solid #1E293B;
+  color: #CBD5E1;
+  font-size: 11px;
+}
+
+.topic-row-table tbody tr:hover {
+  background: rgba(20,184,166,.06);
+}
+
+.topic-row-table tr:last-child td {
+  border-bottom: none;
+}
+
+.topic-table-name {
+  color: #F8FAFC !important;
+  font-weight: 600;
+}
+
+.table-score {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 700;
+}
+
+.table-progress {
+  width: 55px;
+  flex-shrink: 0;
+}
+
+/* STATUS BADGES */
 
 .pill-badge {
-  display: inline-block; font-size: 11px; font-weight: 700;
-  padding: 3px 10px; border-radius: 12px; text-transform: uppercase;
+  display: inline-block;
+  padding: 4px 9px;
+  border-radius: 20px;
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
-.st-mastered   { background: rgba(16,185,129,.2); color: #34D399; border: 1px solid rgba(16,185,129,.3); }
-.st-proficient { background: rgba(59,130,246,.2); color: #60A5FA; border: 1px solid rgba(59,130,246,.3); }
-.st-developing { background: rgba(245,158,11,.2); color: #FBBF24; border: 1px solid rgba(245,158,11,.3); }
-.st-attention  { background: rgba(239,68,68,.2);  color: #F87171; border: 1px solid rgba(239,68,68,.3); }
 
-.struggle-row { border: 1px solid rgba(245, 158, 11, 0.25); }
+.st-mastered {
+  background: rgba(20,184,166,.15);
+  color: #5EEAD4;
+  border: 1px solid rgba(20,184,166,.3);
+}
+
+.st-proficient {
+  background: rgba(59,130,246,.15);
+  color: #93C5FD;
+  border: 1px solid rgba(59,130,246,.3);
+}
+
+.st-developing {
+  background: rgba(249,115,22,.15);
+  color: #FDBA74;
+  border: 1px solid rgba(249,115,22,.3);
+}
+
+.st-attention {
+  background: rgba(239,68,68,.15);
+  color: #FCA5A5;
+  border: 1px solid rgba(239,68,68,.3);
+}
+
+/* TRAJECTORY */
+
+.trajectory-chart {
+  height: 190px;
+  width: 100%;
+  margin-bottom: 15px;
+}
+
+.struggle-section {
+  border-top: 1px solid rgba(148,163,184,.16);
+  padding-top: 20px;
+  margin-top: 12px;
+}
+
+.struggle-heading svg {
+  color: #F97316;
+}
+
+.struggle-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px;
+  margin-top: 10px;
+  border-radius: 12px;
+  background: #0F172A;
+  border: 1px solid rgba(249,115,22,.22);
+  transition: all .2s ease;
+}
+
+.struggle-row:hover {
+  transform: translateX(3px);
+  border-color: #F97316;
+  background: #1E293B;
+}
+
+.struggle-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: rgba(249,115,22,.12);
+  color: #FB923C;
+}
+
+.struggle-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.struggle-topic {
+  color: #F8FAFC;
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.struggle-subject {
+  color: #94A3B8;
+  font-size: 10px;
+  margin-top: 3px;
+}
+
+.struggle-score {
+  color: #FDBA74;
+  background: rgba(249,115,22,.13);
+  border: 1px solid rgba(249,115,22,.25);
+  border-radius: 20px;
+  padding: 5px 9px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+/* MODAL */
 
 .po-modal-backdrop {
-  position: fixed; inset: 0; background: rgba(2, 6, 23, 0.7); backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 1050;
+  position: fixed;
+  inset: 0;
+  background: rgba(2,6,23,.82);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  z-index: 1050;
 }
+
 .po-modal {
-  position: relative; width: 100%; max-width: 420px; background: #111827;
-  border: 1px solid #334155; border-radius: 16px; padding: 28px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  background: linear-gradient(145deg,#1E293B,#102A35);
+  border: 1px solid rgba(20,184,166,.35);
+  border-radius: 18px;
+  padding: 28px;
+  box-shadow: 0 22px 65px rgba(0,0,0,.55);
+  animation: poModalIn .2s ease;
 }
+
+@keyframes poModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .po-modal-close {
-  position: absolute; top: 14px; right: 14px; background: transparent; border: none;
-  color: #94A3B8; cursor: pointer; padding: 4px; border-radius: 8px;
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 9px;
+  color: #94A3B8;
+  cursor: pointer;
+  transition: all .2s ease;
 }
-.po-modal-close:hover { color: #F8FAFC; background: #1E293B; }
+
+.po-modal-close:hover {
+  background: #F97316;
+  color: #FFFFFF;
+  border-color: #F97316;
+}
+
+.modal-topic-subject {
+  color: #5EEAD4;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .07em;
+  margin-bottom: 7px;
+}
+
+.modal-topic-title {
+  color: #F8FAFC;
+  font-size: 20px;
+  font-weight: 800;
+  margin-bottom: 20px;
+  padding-right: 20px;
+}
+
+.modal-score-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.modal-score {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 34px;
+  font-weight: 800;
+}
+
+.modal-progress {
+  height: 8px;
+  margin-top: 16px;
+}
+
+.modal-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.modal-detail-grid div {
+  background: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 11px;
+  padding: 12px;
+}
+
+.modal-detail-grid span {
+  display: block;
+  color: #94A3B8;
+  font-size: 10px;
+  margin-bottom: 5px;
+}
+
+.modal-detail-grid strong {
+  color: #F8FAFC;
+  font-size: 13px;
+}
+
+.modal-question-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #CBD5E1;
+  font-size: 12px;
+  margin-top: 17px;
+}
+
+.modal-question-info svg {
+  color: #5EEAD4;
+}
+
+/* FOOTER */
+
+.po-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: #64748B;
+  font-size: 11px;
+  text-align: center;
+  padding: 16px 10px;
+  border-top: 1px solid rgba(148,163,184,.13);
+}
+
+.po-footer svg {
+  color: #14B8A6;
+  flex-shrink: 0;
+}
+
+/* RESPONSIVE */
+
+@media(max-width: 768px) {
+  .po-root {
+    padding: 17px 12px 35px;
+  }
+
+  .po-card {
+    padding: 18px;
+  }
+
+  .guardian-portal-bar {
+    padding: 15px;
+  }
+
+  .metric-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+
+  .additional-metrics {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+
+  .po-card-title {
+    font-size: 15px;
+  }
+
+  .heatmap-grid {
+    grid-template-columns: repeat(auto-fill,minmax(140px,1fr));
+  }
+
+  .ai-insight-box {
+    padding: 18px;
+  }
+
+  .gauge-number {
+    font-size: 31px;
+  }
+}
+
+@media(max-width: 480px) {
+  .po-root {
+    padding: 12px 9px 28px;
+  }
+
+  .po-card {
+    padding: 14px;
+    border-radius: 14px;
+  }
+
+  .guardian-portal-bar {
+    padding: 13px;
+  }
+
+  .student-info-header {
+    width: 100%;
+  }
+
+  .portal-badge,
+  .read-only-tag {
+    font-size: 10px;
+  }
+
+  .metric-grid {
+    gap: 9px;
+  }
+
+  .metric-tile {
+    padding: 12px;
+  }
+
+  .metric-val {
+    font-size: 22px;
+  }
+
+  .metric-lbl {
+    font-size: 10px;
+  }
+
+  .additional-metrics {
+    gap: 8px;
+  }
+
+  .heatmap-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 8px;
+  }
+
+  .heatmap-tile {
+    padding: 11px;
+  }
+
+  .heatmap-topic {
+    font-size: 11px;
+  }
+
+  .filter-pill-btn {
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+
+  .ai-insight-bottom {
+    gap: 14px;
+  }
+
+  .subject-accordion-header {
+    padding: 12px;
+  }
+
+  .subject-score {
+    font-size: 12px;
+  }
+
+  .po-modal {
+    padding: 23px 18px;
+  }
+
+  .modal-topic-title {
+    font-size: 17px;
+  }
+
+  .po-footer {
+    align-items: flex-start;
+    line-height: 1.6;
+  }
+}
+
+/* ACCESSIBILITY */
+
+@media(prefers-reduced-motion: reduce) {
+  .po-root *,
+  .po-root *::before,
+  .po-root *::after {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
 `;

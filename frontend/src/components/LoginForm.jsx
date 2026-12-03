@@ -1,3 +1,4 @@
+
 import { useState, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
@@ -52,96 +53,199 @@ const LoginForm = () => {
   };
 
   return (
-    <div
-      className="container d-flex justify-content-center align-items-center"
-      style={{ minHeight: "80vh" }}
-    >
-      <div
-        className="card shadow-lg p-4"
-        style={{
-          width: "100%",
-          maxWidth: "400px",
-          borderRadius: "15px",
-        }}
-      >
-        <h3 className="text-center fw-bold mb-2">
-          Welcome Back
-        </h3>
+    <>
+      <style>
+        {`
+          .login-page {
+            min-height: 85vh;
+            padding: 30px 15px;
+            background: linear-gradient(135deg, #0F172A, #102A35);
+          }
 
-        <p className="text-center text-muted mb-4">
-          Login to continue
-        </p>
+          .login-card {
+            width: 100%;
+            max-width: 420px;
+            padding: 35px !important;
+            background: #1E293B;
+            border: 1px solid rgba(94, 234, 212, 0.2);
+            border-radius: 16px;
+            color: #F8FAFC;
+            box-shadow: 0 15px 40px rgba(0, 0, 0, 0.3);
+          }
 
-        <form onSubmit={handleSubmit}>
-          {/* Email */}
-          <div className="mb-3">
-            <label className="form-label">
-              Email
-            </label>
+          .login-title {
+            color: #5EEAD4;
+            font-size: 28px;
+          }
 
-            <input
-              type="email"
-              className="form-control form-control-sm"
-              name="email"
-              value={user.email}
-              onChange={handleChange}
-              placeholder="Enter your email"
-              autoComplete="email"
-              required
-            />
-          </div>
+          .login-subtitle {
+            color: #94A3B8;
+          }
 
-          {/* Password */}
-          <div className="mb-3">
-            <label className="form-label">
-              Password
-            </label>
+          .login-card .form-label {
+            color: #E2E8F0;
+            font-weight: 500;
+            margin-bottom: 8px;
+          }
 
-            <input
-              type="password"
-              className="form-control form-control-sm"
-              name="password"
-              value={user.password}
-              onChange={handleChange}
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              required
-            />
-          </div>
+          .login-card .form-control {
+            min-height: 42px;
+            color: #F8FAFC;
+            background: #0F172A;
+            border: 1px solid #475569;
+            border-radius: 8px;
+            padding: 10px 12px;
+          }
 
-          {/* Login Button */}
-          <button
-            type="submit"
-            className="btn btn-primary w-100 py-2"
-            disabled={loading}
-          >
-            {loading ? "Authenticating..." : "Login"}
-          </button>
+          .login-card .form-control::placeholder {
+            color: #94A3B8;
+          }
 
-          {/* Links */}
-          <div className="text-center mt-3">
-            <p className="mb-2">
-              <Link
-                to="/forgotpassword"
-                className="text-decoration-none"
-              >
-                Forgot Password?
-              </Link>
-            </p>
+          .login-card .form-control:focus {
+            color: #F8FAFC;
+            background: #0F172A;
+            border-color: #14B8A6;
+            box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.18);
+          }
 
-            <p className="mb-0">
-              Don't have an account?{" "}
-              <Link
-                to="/signup"
-                className="text-decoration-none fw-semibold"
-              >
-                Sign Up
-              </Link>
-            </p>
-          </div>
-        </form>
+          .login-submit {
+            color: #0F172A !important;
+            background: #14B8A6 !important;
+            border: 1px solid #14B8A6 !important;
+            border-radius: 8px;
+            font-weight: 700;
+            transition: all 0.25s ease;
+          }
+
+          .login-submit:hover:not(:disabled) {
+            color: #FFFFFF !important;
+            background: #F97316 !important;
+            border-color: #F97316 !important;
+            transform: translateY(-2px);
+          }
+
+          .login-submit:disabled {
+            opacity: 0.65;
+            cursor: not-allowed;
+          }
+
+          .login-link {
+            color: #5EEAD4 !important;
+            font-weight: 500;
+          }
+
+          .login-link:hover {
+            color: #F97316 !important;
+            text-decoration: underline !important;
+          }
+
+          .login-footer-text {
+            color: #CBD5E1;
+          }
+
+          @media (max-width: 480px) {
+            .login-card {
+              padding: 25px 20px !important;
+            }
+
+            .login-title {
+              font-size: 24px;
+            }
+          }
+
+          @media (prefers-reduced-motion: reduce) {
+            .login-submit {
+              transition: none;
+            }
+          }
+        `}
+      </style>
+
+      <div className="login-page d-flex justify-content-center align-items-center">
+        <div className="login-card">
+
+          <h3 className="text-center fw-bold mb-2 login-title">
+            Welcome Back
+          </h3>
+
+          <p className="text-center mb-4 login-subtitle">
+            Login to continue
+          </p>
+
+          <form onSubmit={handleSubmit}>
+
+            {/* Email */}
+            <div className="mb-3">
+              <label className="form-label">
+                Email
+              </label>
+
+              <input
+                type="email"
+                className="form-control"
+                name="email"
+                value={user.email}
+                onChange={handleChange}
+                placeholder="Enter your email"
+                autoComplete="email"
+                required
+              />
+            </div>
+
+            {/* Password */}
+            <div className="mb-4">
+              <label className="form-label">
+                Password
+              </label>
+
+              <input
+                type="password"
+                className="form-control"
+                name="password"
+                value={user.password}
+                onChange={handleChange}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                required
+              />
+            </div>
+
+            {/* Login Button */}
+            <button
+              type="submit"
+              className="btn login-submit w-100 py-2"
+              disabled={loading}
+            >
+              {loading ? "Authenticating..." : "Login"}
+            </button>
+
+            {/* Links */}
+            <div className="text-center mt-4">
+
+              <p className="mb-3">
+                <Link
+                  to="/forgotpassword"
+                  className="text-decoration-none login-link"
+                >
+                  Forgot Password?
+                </Link>
+              </p>
+
+              <p className="mb-0 login-footer-text">
+                Don't have an account?{" "}
+                <Link
+                  to="/signup"
+                  className="text-decoration-none fw-semibold login-link"
+                >
+                  Sign Up
+                </Link>
+              </p>
+
+            </div>
+          </form>
+        </div>
       </div>
-    </div>
+    </>
   );
 };
 

@@ -1,6 +1,7 @@
 import os
 import uuid
 import tempfile
+import smtplib
 import hashlib
 import secrets
 import logging
@@ -21,6 +22,8 @@ from fastapi import (
 )
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 
 
 # ============================================================
@@ -37,6 +40,7 @@ from database.models import (
     MasterySnapshot,
     Test,
     TestQuestion,
+    PasswordResetToken
 )
 
 
@@ -133,7 +137,7 @@ class StudentCreate(BaseModel):
 
     board: Optional[str] = None
     grade: Optional[str] = None
-    date_of_birth: Optional[str] = None
+    date_of_birth: Optional[date] = None
     exam_date: Optional[str] = None
     guardian_email: Optional[str] = None
     age: Optional[int] = None
@@ -275,53 +279,65 @@ def list_students(
     }
 
 
+
 @router.post("/students")
 def create_student(
     student: StudentCreate,
     db: Session = Depends(get_db),
 ):
-    existing_student = (
-        db.query(Student)
-        .filter(Student.email == student.email)
-        .first()
-    )
-
-    if existing_student:
-        raise HTTPException(
-            status_code=400,
-            detail="Email already registered",
+    print("CREATE STUDENT ROUTE HIT")
+    try:
+        existing_student = (
+            db.query(Student)
+            .filter(Student.email == student.email)
+            .first()
         )
 
-    new_student = Student(
-        email=student.email,
-        full_name=student.full_name,
-        password_hash=hash_password(student.password),
-        board=student.board,
-        grade=student.grade,
-        date_of_birth=student.date_of_birth,
-        exam_date=student.exam_date,
-        guardian_email=student.guardian_email,
-        age=student.age,
-        consent_status=student.consent_status,
-    )
+        if existing_student:
+            raise HTTPException(
+                status_code=400,
+                detail="Email already registered",
+            )
 
-    db.add(new_student)
-    db.commit()
-    db.refresh(new_student)
+        new_student = Student(
+            email=student.email,
+            full_name=student.full_name,
+            password_hash=hash_password(student.password),
+            board=student.board,
+            grade=student.grade,
+            date_of_birth=student.date_of_birth,
+            guardian_email=student.guardian_email,
+        )
 
-    return {
-        "success": True,
-        "student_id": str(new_student.student_id),
-        "user": {
+        db.add(new_student)
+        db.commit()
+        db.refresh(new_student)
+
+        return {
+            "success": True,
             "student_id": str(new_student.student_id),
-            "email": new_student.email,
-            "full_name": new_student.full_name,
-            "board": new_student.board,
-            "grade": new_student.grade,
-            "guardian_email": new_student.guardian_email,
-        },
-        "message": "Student created successfully",
-    }
+            "user": {
+                "student_id": str(new_student.student_id),
+                "email": new_student.email,
+                "full_name": new_student.full_name,
+                "board": new_student.board,
+                "grade": new_student.grade,
+                "guardian_email": new_student.guardian_email,
+            },
+            "message": "Student created successfully",
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        db.rollback()
+        print("CREATE STUDENT ERROR:", repr(e))
+        raise HTTPException(
+            status_code=500,
+            detail=str(e),
+        )
+
 
 
 # ============================================================
@@ -724,7 +740,7 @@ async def upload_pdf_file(
     # 7. Create temporary file
     # --------------------------------------------------------
 
-    temp_dir = tempfile.gettempdir()
+    temp_dir = "/tmp"  # Use a temporary directory for storing the uploaded PDF
 
     safe_filename = Path(
         file.filename
@@ -2673,3 +2689,205 @@ def review_revision_task(
     except Exception as e:
         logger.exception(f"Error recording revision review: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+    # ============================================================
+# FORGOT PASSWORD SCHEMAS
+# ============================================================
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+# ============================================================
+# SEND PASSWORD RESET EMAIL
+# ============================================================
+
+def send_password_reset_email(
+    recipient_email: str,
+    reset_link: str
+):
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_username = os.getenv("SMTP_USERNAME")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+
+    if not smtp_username or not smtp_password:
+        raise RuntimeError("SMTP credentials are not configured")
+
+    message = EmailMessage()
+
+    message["Subject"] = "Reset Your AI Digital Twin Password"
+    message["From"] = smtp_username
+    message["To"] = recipient_email
+
+    message.set_content(
+        f"""
+Hello,
+
+We received a request to reset your AI Digital Twin account password.
+
+Click the link below to reset your password:
+
+{reset_link}
+
+This link expires in 30 minutes and can only be used once.
+
+If you did not request this password reset, please ignore this email.
+
+Regards,
+AI Digital Twin Team
+"""
+    )
+
+    with smtplib.SMTP(smtp_host, smtp_port) as server:
+        server.starttls()
+        server.login(smtp_username, smtp_password)
+        server.send_message(message)
+
+
+# ============================================================
+# FORGOT PASSWORD API
+# ============================================================
+
+@router.post("/forgot-password")
+def forgot_password(
+    request: ForgotPasswordRequest,
+    db: Session = Depends(get_db)
+):
+    generic_message = (
+        "If an account exists with this email, "
+        "a password reset link has been sent."
+    )
+
+    student = (
+        db.query(Student)
+        .filter(Student.email == request.email)
+        .first()
+    )
+
+    # Do not reveal whether the email exists
+    if not student:
+        return {
+            "success": True,
+            "message": generic_message
+        }
+
+    # Remove previous unused reset tokens for this student
+    db.query(PasswordResetToken).filter(
+        PasswordResetToken.student_id == student.student_id,
+        PasswordResetToken.used_at.is_(None)
+    ).delete(synchronize_session=False)
+
+    # Generate secure random token
+    raw_token = secrets.token_urlsafe(32)
+
+    # Store only its SHA-256 hash
+    token_hash = hashlib.sha256(
+        raw_token.encode("utf-8")
+    ).hexdigest()
+
+    reset_record = PasswordResetToken(
+        student_id=student.student_id,
+        token_hash=token_hash,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=30)
+    )
+
+    db.add(reset_record)
+    db.commit()
+
+    frontend_url = os.getenv(
+        "FRONTEND_URL",
+        "http://localhost:5173"
+    ).rstrip("/")
+
+    reset_link = (
+        f"{frontend_url}/reset-password?token={raw_token}"
+    )
+
+    try:
+        send_password_reset_email(
+            student.email,
+            reset_link
+        )
+
+    except Exception:
+        logger.exception("Password reset email could not be sent")
+
+        # Remove the token if email delivery failed
+        db.delete(reset_record)
+        db.commit()
+
+    return {
+        "success": True,
+        "message": generic_message
+    }
+
+
+# ============================================================
+# RESET PASSWORD API
+# ============================================================
+
+@router.post("/reset-password")
+def reset_password(
+    request: ResetPasswordRequest,
+    db: Session = Depends(get_db)
+):
+    if len(request.new_password) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="Password must contain at least 8 characters."
+        )
+
+    token_hash = hashlib.sha256(
+        request.token.encode("utf-8")
+    ).hexdigest()
+
+    reset_record = (
+        db.query(PasswordResetToken)
+        .filter(
+            PasswordResetToken.token_hash == token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > datetime.now(timezone.utc)
+        )
+        .first()
+    )
+
+    if not reset_record:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired password reset link."
+        )
+
+    student = (
+        db.query(Student)
+        .filter(
+            Student.student_id == reset_record.student_id
+        )
+        .first()
+    )
+
+    if not student:
+        raise HTTPException(
+            status_code=404,
+            detail="Student account not found."
+        )
+
+    # Use your existing PBKDF2 password hashing function
+    student.password_hash = hash_password(
+        request.new_password
+    )
+
+    # Mark token as used
+    reset_record.used_at = datetime.now(timezone.utc)
+
+    db.commit()
+
+    return {
+        "success": True,
+        "message": "Password reset successful. You can now login."
+    }

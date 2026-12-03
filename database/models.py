@@ -117,6 +117,51 @@ class Student(Base):
         cascade="all, delete-orphan"
     )
 
+    # ============================================================
+# PASSWORD RESET TOKEN MODEL
+# ============================================================
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    student_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("students.student_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    # Store only SHA-256 hash, never the raw token
+    token_hash = Column(
+        String(64),
+        unique=True,
+        nullable=False,
+        index=True
+    )
+
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    used_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    student = relationship("Student")
+
 
 # ============================================================
 # KNOWLEDGE CHUNK MODEL

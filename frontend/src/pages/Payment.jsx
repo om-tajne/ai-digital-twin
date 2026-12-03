@@ -1,10 +1,11 @@
+
 import { useState } from "react";
 
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
-const loadRazorpayScript = () => {
-  return new Promise((resolve) => {
+const loadRazorpayScript = () =>
+  new Promise((resolve) => {
     if (window.Razorpay) {
       resolve(true);
       return;
@@ -18,11 +19,16 @@ const loadRazorpayScript = () => {
 
     document.body.appendChild(script);
   });
-};
 
 function Payment() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [messageType, setMessageType] = useState("info");
+
+  const showMessage = (text, type = "info") => {
+    setMessage(text);
+    setMessageType(type);
+  };
 
   const handlePayment = async () => {
     try {
@@ -33,8 +39,7 @@ function Payment() {
       const storedUser = localStorage.getItem("user");
 
       if (!storedUser) {
-        setMessage("Please login first.");
-        setLoading(false);
+        showMessage("Please login first.", "warning");
         return;
       }
 
@@ -48,8 +53,7 @@ function Payment() {
 
       if (!studentId) {
         console.error("User data:", user);
-        setMessage("Student ID not found. Please login again.");
-        setLoading(false);
+        showMessage("Student ID not found. Please login again.", "warning");
         return;
       }
 
@@ -57,8 +61,7 @@ function Payment() {
       const razorpayLoaded = await loadRazorpayScript();
 
       if (!razorpayLoaded) {
-        setMessage("Razorpay Checkout failed to load.");
-        setLoading(false);
+        showMessage("Razorpay Checkout failed to load.", "danger");
         return;
       }
 
@@ -95,7 +98,6 @@ function Payment() {
 
         handler: async function (paymentResponse) {
           try {
-            // Send payment details to backend for verification
             const verifyResponse = await fetch(
               `${API_BASE_URL}/payment/verify`,
               {
@@ -110,26 +112,30 @@ function Payment() {
             const verifyData = await verifyResponse.json();
 
             if (verifyResponse.ok && verifyData.success) {
-              setMessage("Payment successful and verified! 🎉");
+              showMessage(
+                "Payment successful and verified! 🎉",
+                "success"
+              );
             } else {
-              setMessage(
-                verifyData.message || "Payment verification failed."
+              showMessage(
+                verifyData.message || "Payment verification failed.",
+                "danger"
               );
             }
           } catch (error) {
             console.error("Verification error:", error);
-            setMessage("Payment verification failed.");
+            showMessage("Payment verification failed.", "danger");
           }
         },
 
         modal: {
           ondismiss: function () {
-            setMessage("Payment window closed.");
+            showMessage("Payment window closed.", "warning");
           },
         },
 
         theme: {
-          color: "#0F172A",
+          color: "#14B8A6",
         },
       };
 
@@ -137,62 +143,267 @@ function Payment() {
 
       razorpay.on("payment.failed", function (response) {
         console.error("Payment failed:", response.error);
-        setMessage(
-          response.error?.description || "Payment failed."
+
+        showMessage(
+          response.error?.description || "Payment failed.",
+          "danger"
         );
       });
 
       razorpay.open();
     } catch (error) {
       console.error("Payment error:", error);
-      setMessage(error.message || "Something went wrong.");
+      showMessage(error.message || "Something went wrong.", "danger");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div
-      className="container py-5"
-      style={{ minHeight: "80vh" }}
-    >
-      <div className="row justify-content-center">
-        <div className="col-md-6">
-          <div
-            className="card shadow-lg border-0"
-            style={{
-              backgroundColor: "#0F172A",
-              color: "white",
-              borderRadius: "16px",
-            }}
-          >
-            <div className="card-body text-center p-5">
-              <h2 className="mb-3">🚀 AI Digital Twin Pro</h2>
+    <>
+      <style>{`
+        .payment-page {
+          min-height: 85vh;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 50px 16px;
+          background:
+            radial-gradient(circle at top left, rgba(20,184,166,0.12), transparent 35%),
+            radial-gradient(circle at bottom right, rgba(249,115,22,0.10), transparent 35%),
+            #0F172A;
+        }
 
-              <p className="text-light mb-4">
-                Unlock premium features with the Pro Plan.
-              </p>
+        .payment-card {
+          width: 100%;
+          max-width: 520px;
+          overflow: hidden;
+          background: linear-gradient(145deg, #1E293B, #102A35);
+          border: 1px solid rgba(94,234,212,0.22);
+          border-radius: 22px;
+          box-shadow: 0 20px 55px rgba(0,0,0,0.35);
+          color: #F8FAFC;
+          transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
 
-              <h1 className="mb-4">₹499</h1>
+        .payment-card:hover {
+          transform: translateY(-5px);
+          box-shadow: 0 24px 60px rgba(20,184,166,0.12);
+        }
 
-              <button
-                className="btn btn-primary btn-lg px-5"
-                onClick={handlePayment}
-                disabled={loading}
-              >
-                {loading ? "Processing..." : "Pay ₹499"}
-              </button>
+        .payment-card-body {
+          padding: 48px 38px;
+          text-align: center;
+        }
 
-              {message && (
-                <div className="alert alert-info mt-4 mb-0">
-                  {message}
-                </div>
-              )}
+        .payment-icon {
+          width: 76px;
+          height: 76px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          margin: 0 auto 22px;
+          border-radius: 22px;
+          background: rgba(20,184,166,0.13);
+          border: 1px solid rgba(94,234,212,0.25);
+          font-size: 36px;
+        }
+
+        .payment-title {
+          color: #F8FAFC;
+          font-size: 28px;
+          font-weight: 750;
+          margin-bottom: 12px;
+        }
+
+        .payment-description {
+          color: #94A3B8;
+          font-size: 15px;
+          line-height: 1.7;
+          margin-bottom: 28px;
+        }
+
+        .payment-price {
+          color: #5EEAD4;
+          font-size: 52px;
+          font-weight: 800;
+          margin: 20px 0 8px;
+        }
+
+        .payment-period {
+          color: #94A3B8;
+          font-size: 13px;
+          margin-bottom: 28px;
+        }
+
+        .payment-divider {
+          height: 1px;
+          background: rgba(148,163,184,0.18);
+          margin: 28px 0;
+        }
+
+        .payment-feature {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          text-align: left;
+          color: #CBD5E1;
+          font-size: 14px;
+          margin: 15px 0;
+        }
+
+        .payment-feature span {
+          color: #5EEAD4;
+          font-size: 17px;
+        }
+
+        .payment-button {
+          width: 100%;
+          padding: 14px 24px;
+          border: none;
+          border-radius: 12px;
+          background: linear-gradient(135deg, #14B8A6, #0D9488);
+          color: #FFFFFF;
+          font-size: 16px;
+          font-weight: 700;
+          transition: all 0.25s ease;
+        }
+
+        .payment-button:hover:not(:disabled) {
+          background: linear-gradient(135deg, #F97316, #EA580C);
+          transform: translateY(-2px);
+          box-shadow: 0 8px 22px rgba(249,115,22,0.25);
+        }
+
+        .payment-button:disabled {
+          opacity: 0.65;
+          cursor: not-allowed;
+        }
+
+        .payment-secure {
+          color: #94A3B8;
+          font-size: 12px;
+          margin-top: 18px;
+        }
+
+        .payment-message {
+          margin-top: 22px;
+          padding: 13px 15px;
+          border-radius: 10px;
+          font-size: 14px;
+          text-align: left;
+        }
+
+        .payment-message.info {
+          color: #5EEAD4;
+          background: rgba(20,184,166,0.12);
+          border: 1px solid rgba(20,184,166,0.25);
+        }
+
+        .payment-message.success {
+          color: #5EEAD4;
+          background: rgba(20,184,166,0.12);
+          border: 1px solid rgba(20,184,166,0.3);
+        }
+
+        .payment-message.warning {
+          color: #FDBA74;
+          background: rgba(249,115,22,0.12);
+          border: 1px solid rgba(249,115,22,0.3);
+        }
+
+        .payment-message.danger {
+          color: #FCA5A5;
+          background: rgba(239,68,68,0.12);
+          border: 1px solid rgba(239,68,68,0.3);
+        }
+
+        @media (max-width: 576px) {
+          .payment-card-body {
+            padding: 35px 22px;
+          }
+
+          .payment-title {
+            font-size: 24px;
+          }
+
+          .payment-price {
+            font-size: 44px;
+          }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .payment-card,
+          .payment-button {
+            transition: none;
+          }
+        }
+      `}</style>
+
+      <div className="payment-page">
+        <div className="payment-card">
+          <div className="payment-card-body">
+
+            <div className="payment-icon">🚀</div>
+
+            <h2 className="payment-title">
+              AI Digital Twin Pro
+            </h2>
+
+            <p className="payment-description">
+              Unlock premium features and take your personalized
+              learning experience to the next level.
+            </p>
+
+            <div className="payment-price">₹499</div>
+            <div className="payment-period">Pro Plan</div>
+
+            <div className="payment-divider" />
+
+            <div className="payment-feature">
+              <span>✓</span>
+              Personalized learning experience
             </div>
+
+            <div className="payment-feature">
+              <span>✓</span>
+              AI-powered learning insights
+            </div>
+
+            <div className="payment-feature">
+              <span>✓</span>
+              Smart study recommendations
+            </div>
+
+            <div className="payment-feature">
+              <span>✓</span>
+              Track your learning progress
+            </div>
+
+            <div className="payment-divider" />
+
+            <button
+              className="payment-button"
+              onClick={handlePayment}
+              disabled={loading}
+            >
+              {loading ? "Processing..." : "Pay ₹499"}
+            </button>
+
+            <p className="payment-secure">
+              🔒 Secure payment powered by Razorpay
+            </p>
+
+            {message && (
+              <div className={`payment-message ${messageType}`}>
+                {message}
+              </div>
+            )}
+
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }
 

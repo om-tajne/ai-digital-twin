@@ -1,182 +1,100 @@
+
 import { useContext } from "react";
-import { Link } from "react-router-dom";
+import { NavLink, Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import "./Header.css";
 
 const Header = () => {
   const { user, logout } = useContext(AuthContext);
 
+  const navLinks = [
+    { to: "/", icon: "bi-house-door", label: "Home" },
+    { to: "/library", icon: "bi-book", label: "Library" },
+    { to: "/test", icon: "bi-pencil-square", label: "Test Practice" },
+    { to: "/dashboard", icon: "bi-bar-chart-line", label: "Top Struggles" },
+    { to: "/study-planner", icon: "bi-calendar-check", label: "Study Planner" },
+    { to: "/payment", icon: "bi-credit-card", label: "Pro Plan" },
+    { to: "/student-profile", icon: "bi-person-circle", label: "Student Profile" },
+    { to: "/parents-dashboard", icon: "bi-people", label: "Parents Dashboard" },
+  ];
+
   return (
-    <header
-      className="p-3"
-      style={{ backgroundColor: "#0F172A" }}
-    >
-      <div className="container-fluid px-5">
-        <div className="d-flex align-items-center justify-content-between">
+    <header className="app-header">
+      <div className="container-fluid px-4 px-lg-5">
+        <div className="header-content">
 
           {/* Logo */}
-          <Link
-            to="/"
-            className="d-flex align-items-center text-white text-decoration-none"
-          >
-            <h3 className="m-0 fw-bold">
-              AI Digital Twin
-            </h3>
+          <Link to="/" className="header-logo">
+            <span className="logo-icon">
+              <i className="bi bi-cpu"></i>
+            </span>
+            <h3>AI Digital Twin</h3>
           </Link>
 
           {/* Navigation */}
-          <ul
-            className="nav justify-content-center"
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(5, auto)",
-              gap: "4px 8px",
-              alignItems: "center",
-            }}
-          >
-
-            {/* Home */}
-            <li>
-              <Link
-                to="/"
-                className="nav-link nav-item-custom"
+          <nav className="header-navigation">
+            {navLinks.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === "/"}
+                className={({ isActive }) =>
+                  `nav-link nav-item-custom ${isActive ? "active" : ""}`
+                }
               >
-                <i className="bi bi-house-door me-1"></i>
-                Home
-              </Link>
-            </li>
-
-            {/* Library */}
-            <li>
-              <Link
-                to="/library"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-book me-1"></i>
-                Library
-              </Link>
-            </li>
-
-            {/* Test Practice */}
-            <li>
-              <Link
-                to="/test"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-pencil-square me-1"></i>
-                Test Practice
-              </Link>
-            </li>
-
-            {/* Top Struggles */}
-            <li>
-              <Link
-                to="/dashboard"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-bar-chart-line me-1"></i>
-                Top Struggles
-              </Link>
-            </li>
-
-            {/* Study Planner */}
-            <li>
-              <Link
-                to="/study-planner"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-calendar-check me-1"></i>
-                Study Planner
-              </Link>
-            </li>
-
-            {/* Pro Plan / Payment */}
-<li>
-  <Link
-    to="/payment"
-    className="nav-link nav-item-custom"
-  >
-    <i className="bi bi-credit-card me-1"></i>
-    Pro Plan
-  </Link>
-</li>
-
-            {/* Student Profile */}
-            <li>
-              <Link
-                to="/student-profile"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-person-circle me-1"></i>
-                Student Profile
-              </Link>
-            </li>
-
-            {/* Parents Dashboard */}
-            <li>
-              <Link
-                to="/parents-dashboard"
-                className="nav-link nav-item-custom"
-              >
-                <i className="bi bi-people me-1"></i>
-                Parents Dashboard
-              </Link>
-            </li>
-
-          </ul>
+                <i className={`bi ${item.icon}`}></i>
+                <span>{item.label}</span>
+              </NavLink>
+            ))}
+          </nav>
 
           {/* Search */}
-          <form className="d-flex me-3">
+          <form
+            className="header-search"
+            onSubmit={(e) => e.preventDefault()}
+          >
+            <i className="bi bi-search"></i>
             <input
               type="search"
               className="form-control"
               placeholder="Search..."
+              aria-label="Search"
             />
           </form>
 
           {/* Authentication */}
           {!user ? (
-            <div>
-              <Link to="/login">
-                <button className="btn btn-outline-light me-2">
-                  Login
-                </button>
+            <div className="header-auth">
+              <Link to="/login" className="btn login-btn">
+                Login
               </Link>
 
-              <Link to="/signup">
-                <button className="btn btn-outline-light">
-                  Sign Up
-                </button>
+              <Link to="/signup" className="btn signup-btn">
+                Sign Up
               </Link>
             </div>
           ) : (
-            <div className="d-flex align-items-center">
+            <div className="header-user">
 
               {/* Avatar */}
-              <div
-                className="rounded-circle bg-primary text-white d-flex align-items-center justify-content-center me-2"
-                style={{
-                  width: "40px",
-                  height: "40px",
-                  fontWeight: "bold",
-                }}
-              >
+              <div className="user-avatar">
                 {user.full_name
                   ? user.full_name.charAt(0).toUpperCase()
                   : "U"}
               </div>
 
               {/* Name */}
-              <span className="text-white me-3">
+              <span className="user-name">
                 {user.full_name || "User"}
               </span>
 
               {/* Logout */}
               <button
                 type="button"
-                className="btn btn-outline-light"
+                className="btn logout-btn"
                 onClick={logout}
               >
+                <i className="bi bi-box-arrow-right me-1"></i>
                 Logout
               </button>
 

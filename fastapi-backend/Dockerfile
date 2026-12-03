@@ -17,6 +17,8 @@ COPY fastapi-backend /app/fastapi-backend
 COPY database /app/database
 
 WORKDIR /app/fastapi-backend
+ENV PYTHONPATH=/app
+
 
 EXPOSE 8000
 

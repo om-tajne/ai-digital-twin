@@ -1,3 +1,4 @@
+
 import React, {
   useContext,
   useEffect,
@@ -17,13 +18,13 @@ const STAGES = [
 ];
 
 const RING_COLORS = [
-  "#6E8F6A",
-  "#7FA37D",
-  "#C9A24B",
-  "#E0AE43",
+  "#0D9488",
+  "#14B8A6",
+  "#5EEAD4",
+  "#F97316",
 ];
 
-const TRACK_COLOR = "rgba(239, 233, 218, 0.14)";
+const TRACK_COLOR = "rgba(148, 163, 184, 0.16)";
 
 function stageIndexOf(mastery) {
   const value = Number(mastery) || 0;
@@ -36,16 +37,12 @@ function stageIndexOf(mastery) {
 function stageNameOf(mastery) {
   const value = Number(mastery) || 0;
 
-  if (value >= 100) {
-    return "Flourishing";
-  }
+  if (value >= 100) return "Flourishing";
 
   return STAGES[stageIndexOf(value)];
 }
 
-/* ------------------------------------------------------------- */
-/* Growth Ring                                                   */
-/* ------------------------------------------------------------- */
+/* Growth Ring */
 
 function GrowthRing({
   mastery,
@@ -64,16 +61,12 @@ function GrowthRing({
       width={size}
       height={size}
       viewBox={`0 0 ${size} ${size}`}
-      className={`ring-svg${
-        active ? " ring-svg--active" : ""
-      }`}
+      className={`ring-svg${active ? " ring-svg--active" : ""}`}
       aria-hidden="true"
     >
       {RING_COLORS.map((color, i) => {
         const r = [20, 32, 44, 56][i];
-
-        const circumference =
-          2 * Math.PI * r;
+        const circumference = 2 * Math.PI * r;
 
         const stageStart = i * 25;
         const stageEnd = stageStart + 25;
@@ -127,24 +120,17 @@ function GrowthRing({
   );
 }
 
-/* ------------------------------------------------------------- */
-/* Sparkline                                                     */
-/* ------------------------------------------------------------- */
+/* Sparkline */
 
 function Sparkline({
   values = [],
   width = 120,
   height = 34,
-  color = "#D9A441",
+  color = "#14B8A6",
 }) {
   if (!values.length) {
     return (
-      <div
-        style={{
-          color: "#9FB0A0",
-          fontSize: 12,
-        }}
-      >
+      <div className="spark-empty">
         No history
       </div>
     );
@@ -172,8 +158,7 @@ function Sparkline({
 
       const y =
         height -
-        ((value - min) / range) *
-          (height - 6) -
+        ((value - min) / range) * (height - 6) -
         3;
 
       return `${x.toFixed(1)},${y.toFixed(1)}`;
@@ -187,8 +172,7 @@ function Sparkline({
 
   const lastY =
     height -
-    ((numericValues[numericValues.length - 1] -
-      min) /
+    ((numericValues[numericValues.length - 1] - min) /
       range) *
       (height - 6) -
     3;
@@ -219,9 +203,7 @@ function Sparkline({
   );
 }
 
-/* ------------------------------------------------------------- */
-/* Skill Card                                                    */
-/* ------------------------------------------------------------- */
+/* Skill Card */
 
 function SkillCard({
   skill,
@@ -233,11 +215,7 @@ function SkillCard({
   return (
     <button
       type="button"
-      className={`skill-card${
-        selected
-          ? " skill-card--selected"
-          : ""
-      }`}
+      className={`skill-card${selected ? " skill-card--selected" : ""}`}
       onClick={() => onSelect(skill)}
       aria-pressed={selected}
     >
@@ -273,9 +251,7 @@ function SkillCard({
   );
 }
 
-/* ------------------------------------------------------------- */
-/* Main Dashboard                                                */
-/* ------------------------------------------------------------- */
+/* Main Dashboard */
 
 export default function MasteryProgressDashboard() {
   const { user } = useContext(AuthContext);
@@ -286,17 +262,12 @@ export default function MasteryProgressDashboard() {
   const [selectedSkill, setSelectedSkill] =
     useState(null);
 
-  const [loading, setLoading] =
-    useState(true);
-
-  const [error, setError] =
-    useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const studentId = user?.student_id;
 
-  /* ----------------------------------------------------------- */
-  /* Fetch real backend mastery                                  */
-  /* ----------------------------------------------------------- */
+  /* Fetch real backend mastery */
 
   useEffect(() => {
     let cancelled = false;
@@ -328,42 +299,15 @@ export default function MasteryProgressDashboard() {
           data
         );
 
-        /*
-          Backend may return:
-
-          [
-            {...},
-            {...}
-          ]
-
-          OR:
-
-          {
-            mastery: [...]
-          }
-
-          OR:
-
-          {
-            data: [...]
-          }
-        */
-
         let records = [];
 
         if (Array.isArray(data)) {
           records = data;
-        } else if (
-          Array.isArray(data.mastery)
-        ) {
+        } else if (Array.isArray(data.mastery)) {
           records = data.mastery;
-        } else if (
-          Array.isArray(data.data)
-        ) {
+        } else if (Array.isArray(data.data)) {
           records = data.data;
-        } else if (
-          Array.isArray(data.results)
-        ) {
+        } else if (Array.isArray(data.results)) {
           records = data.results;
         }
 
@@ -396,9 +340,7 @@ export default function MasteryProgressDashboard() {
     };
   }, [studentId]);
 
-  /* ----------------------------------------------------------- */
-  /* Convert backend records into dashboard format               */
-  /* ----------------------------------------------------------- */
+  /* Convert backend records */
 
   const skills = useMemo(() => {
     return masteryRecords.map((record) => {
@@ -410,12 +352,8 @@ export default function MasteryProgressDashboard() {
           record.mastery_id ||
           `${record.subject}-${record.topic}`,
 
-        subject:
-          record.subject || "Unknown",
-
-        name:
-          record.topic || "Unknown Topic",
-
+        subject: record.subject || "Unknown",
+        name: record.topic || "Unknown Topic",
         mastery: mastery * 100,
 
         correctAnswers:
@@ -429,10 +367,9 @@ export default function MasteryProgressDashboard() {
           record.created_at ||
           null,
 
-        history:
-          Array.isArray(record.history)
-            ? record.history
-            : [],
+        history: Array.isArray(record.history)
+          ? record.history
+          : [],
 
         nextMilestone:
           "Continue practicing this topic",
@@ -440,9 +377,7 @@ export default function MasteryProgressDashboard() {
     });
   }, [masteryRecords]);
 
-  /* ----------------------------------------------------------- */
-  /* Group by subject                                            */
-  /* ----------------------------------------------------------- */
+  /* Group by subject */
 
   const bySubject = useMemo(() => {
     const map = new Map();
@@ -458,14 +393,10 @@ export default function MasteryProgressDashboard() {
     return Array.from(map.entries());
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
-  /* Overall mastery                                             */
-  /* ----------------------------------------------------------- */
+  /* Overall mastery */
 
   const overall = useMemo(() => {
-    if (!skills.length) {
-      return 0;
-    }
+    if (!skills.length) return 0;
 
     const total = skills.reduce(
       (sum, skill) =>
@@ -473,35 +404,25 @@ export default function MasteryProgressDashboard() {
       0
     );
 
-    return Math.round(
-      total / skills.length
-    );
+    return Math.round(total / skills.length);
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
-  /* Stage counts                                                */
-  /* ----------------------------------------------------------- */
+  /* Stage counts */
 
   const stageCounts = useMemo(() => {
     const counts = [0, 0, 0, 0];
 
     skills.forEach((skill) => {
-      counts[
-        stageIndexOf(skill.mastery)
-      ]++;
+      counts[stageIndexOf(skill.mastery)]++;
     });
 
     return counts;
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
-  /* Format date                                                 */
-  /* ----------------------------------------------------------- */
+  /* Format date */
 
   function formatLastPracticed(date) {
-    if (!date) {
-      return "Not practiced yet";
-    }
+    if (!date) return "Not practiced yet";
 
     const parsed = new Date(date);
 
@@ -512,547 +433,26 @@ export default function MasteryProgressDashboard() {
     return parsed.toLocaleString();
   }
 
-  /* ----------------------------------------------------------- */
-  /* Loading                                                     */
-  /* ----------------------------------------------------------- */
+  /* Loading */
 
   if (loading) {
     return (
       <div className="mpd-root">
+        <style>{masteryStyles}</style>
+
         <div className="loading-state">
+          <span className="loading-spinner" />
           Loading mastery data...
         </div>
       </div>
     );
   }
 
-  /* ----------------------------------------------------------- */
-  /* Render                                                       */
-  /* ----------------------------------------------------------- */
+  /* Render */
 
   return (
     <div className="mpd-root">
-      <style>{`
-        .mpd-root {
-          --bg: #16241D;
-          --panel: #1E3025;
-          --panel-raised: #24392C;
-          --line: #34473A;
-          --bone: #EFE9DA;
-          --muted: #9FB0A0;
-          --gold: #E0AE43;
-          --sage: #7FA37D;
-          --rust: #C97B5A;
-
-          font-family: Inter, system-ui, sans-serif;
-
-          background:
-            radial-gradient(
-              120% 140% at 15% -10%,
-              #1C3226 0%,
-              var(--bg) 55%
-            );
-
-          color: var(--bone);
-
-          min-height: 100vh;
-
-          padding:
-            40px
-            clamp(16px, 5vw, 56px)
-            64px;
-
-          box-sizing: border-box;
-        }
-
-        .mpd-root * {
-          box-sizing: border-box;
-        }
-
-        .mpd-root button {
-          font-family: inherit;
-          cursor: pointer;
-        }
-
-        .mpd-root :focus-visible {
-          outline: 2px solid var(--gold);
-          outline-offset: 3px;
-        }
-
-        .mpd-header {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: flex-end;
-          justify-content: space-between;
-          gap: 20px;
-
-          margin-bottom: 28px;
-
-          border-bottom:
-            1px solid var(--line);
-
-          padding-bottom: 24px;
-        }
-
-        .mpd-eyebrow {
-          font-family: monospace;
-          font-size: 11px;
-          letter-spacing: 0.16em;
-          text-transform: uppercase;
-
-          color: var(--gold);
-
-          margin: 0 0 8px;
-        }
-
-        .mpd-title {
-          font-family: Georgia, serif;
-          font-weight: 500;
-
-          font-size:
-            clamp(26px, 3.4vw, 38px);
-
-          margin: 0;
-        }
-
-        .mpd-title span {
-          font-style: italic;
-          color: var(--gold);
-        }
-
-        .mpd-sub {
-          color: var(--muted);
-          font-size: 14px;
-          margin-top: 6px;
-        }
-
-        .student-info {
-          background: var(--panel);
-          border: 1px solid var(--line);
-          border-radius: 999px;
-
-          padding:
-            9px 16px;
-
-          font-size: 13px;
-          color: var(--bone);
-        }
-
-        .mpd-hero {
-          display: grid;
-
-          grid-template-columns:
-            auto 1fr;
-
-          gap: 40px;
-          align-items: center;
-
-          background:
-            linear-gradient(
-              135deg,
-              var(--panel) 0%,
-              var(--panel-raised) 100%
-            );
-
-          border:
-            1px solid var(--line);
-
-          border-radius: 20px;
-
-          padding:
-            28px
-            clamp(20px, 4vw, 40px);
-
-          margin-bottom: 36px;
-        }
-
-        .mpd-hero-num {
-          font-family: Georgia, serif;
-          font-style: italic;
-          font-weight: 500;
-
-          font-size:
-            clamp(56px, 9vw, 88px);
-
-          line-height: 1;
-
-          color: var(--gold);
-
-          display: flex;
-          align-items: flex-start;
-        }
-
-        .mpd-hero-num small {
-          font-family: monospace;
-          font-style: normal;
-          font-size: 22px;
-
-          margin-top: 8px;
-
-          color: var(--muted);
-        }
-
-        .mpd-hero-label {
-          font-family: monospace;
-          font-size: 11px;
-
-          letter-spacing: 0.14em;
-
-          text-transform: uppercase;
-
-          color: var(--muted);
-
-          margin-top: 6px;
-        }
-
-        .stage-distribution {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-
-        .stage-row {
-          display: grid;
-
-          grid-template-columns:
-            96px
-            1fr
-            28px;
-
-          align-items: center;
-
-          gap: 12px;
-        }
-
-        .stage-row-label {
-          font-size: 12.5px;
-          color: var(--muted);
-        }
-
-        .stage-row-track {
-          height: 7px;
-
-          background:
-            rgba(239,233,218,0.08);
-
-          border-radius: 4px;
-
-          overflow: hidden;
-        }
-
-        .stage-row-fill {
-          display: block;
-          height: 100%;
-
-          border-radius: 4px;
-
-          transition:
-            width 0.4s ease;
-        }
-
-        .stage-row-count {
-          font-family: monospace;
-          font-size: 12px;
-
-          color: var(--muted);
-
-          text-align: right;
-        }
-
-        .detail-panel {
-          background: var(--panel);
-
-          border:
-            1px solid var(--line);
-
-          border-left:
-            3px solid var(--gold);
-
-          border-radius: 14px;
-
-          padding:
-            22px 26px;
-
-          margin-bottom: 36px;
-
-          display: flex;
-          flex-wrap: wrap;
-
-          gap: 28px;
-
-          justify-content:
-            space-between;
-
-          align-items: center;
-        }
-
-        .detail-panel__title {
-          font-family: Georgia, serif;
-          font-size: 20px;
-
-          margin: 0 0 4px;
-        }
-
-        .detail-panel__row {
-          display: flex;
-          gap: 28px;
-          flex-wrap: wrap;
-        }
-
-        .detail-panel__stat {
-          min-width: 130px;
-        }
-
-        .detail-panel__stat-label {
-          font-family: monospace;
-          font-size: 10.5px;
-
-          letter-spacing: 0.1em;
-
-          text-transform: uppercase;
-
-          color: var(--muted);
-
-          margin-bottom: 4px;
-        }
-
-        .detail-panel__stat-value {
-          font-size: 14.5px;
-          color: var(--bone);
-        }
-
-        .detail-panel__close {
-          background: none;
-
-          border:
-            1px solid var(--line);
-
-          color: var(--muted);
-
-          border-radius: 999px;
-
-          width: 30px;
-          height: 30px;
-
-          font-size: 15px;
-        }
-
-        .subject-section {
-          margin-bottom: 34px;
-        }
-
-        .subject-heading {
-          display: flex;
-
-          align-items: baseline;
-
-          gap: 12px;
-
-          margin-bottom: 16px;
-        }
-
-        .subject-heading h2 {
-          font-family: Georgia, serif;
-
-          font-weight: 500;
-
-          font-size: 19px;
-
-          margin: 0;
-        }
-
-        .subject-heading::after {
-          content: "";
-
-          flex: 1;
-
-          height: 1px;
-
-          background: var(--line);
-        }
-
-        .skill-grid {
-          display: grid;
-
-          grid-template-columns:
-            repeat(
-              auto-fill,
-              minmax(168px, 1fr)
-            );
-
-          gap: 14px;
-        }
-
-        .skill-card {
-          background: var(--panel);
-
-          border:
-            1px solid var(--line);
-
-          border-radius: 16px;
-
-          padding:
-            18px
-            14px
-            16px;
-
-          display: flex;
-
-          flex-direction: column;
-
-          align-items: center;
-
-          text-align: center;
-
-          gap: 10px;
-
-          position: relative;
-
-          transition:
-            border-color 0.15s ease,
-            transform 0.15s ease,
-            background 0.15s ease;
-        }
-
-        .skill-card:hover {
-          border-color: var(--sage);
-
-          transform:
-            translateY(-2px);
-        }
-
-        .skill-card--selected {
-          border-color: var(--gold);
-
-          background:
-            var(--panel-raised);
-        }
-
-        .skill-card__ring-label {
-          position: absolute;
-
-          top: 42px;
-
-          left: 0;
-          right: 0;
-
-          display: flex;
-
-          justify-content: center;
-
-          align-items: baseline;
-
-          pointer-events: none;
-        }
-
-        .skill-card__pct {
-          font-family: monospace;
-
-          font-weight: 500;
-
-          font-size: 22px;
-
-          color: var(--bone);
-        }
-
-        .skill-card__pct-sign {
-          font-family: monospace;
-
-          font-size: 12px;
-
-          color: var(--muted);
-
-          margin-left: 1px;
-        }
-
-        .skill-card__name {
-          font-size: 13.5px;
-
-          font-weight: 600;
-
-          margin: 0;
-
-          line-height: 1.3;
-        }
-
-        .skill-card__stage {
-          font-family: monospace;
-
-          font-size: 10.5px;
-
-          letter-spacing: 0.08em;
-
-          text-transform: uppercase;
-
-          padding:
-            3px 9px;
-
-          border-radius: 999px;
-
-          background:
-            rgba(239,233,218,0.08);
-
-          color: var(--muted);
-        }
-
-        .skill-card__stage--2 {
-          color: var(--gold);
-        }
-
-        .skill-card__stage--3 {
-          color: var(--gold);
-
-          background:
-            rgba(224,174,67,0.14);
-        }
-
-        .ring-svg--active {
-          filter:
-            drop-shadow(
-              0 0 6px
-              rgba(224,174,67,0.35)
-            );
-        }
-
-        .ring-arc {
-          transition:
-            stroke-dasharray
-            0.5s ease;
-        }
-
-        .loading-state,
-        .empty-state,
-        .error-state {
-          padding: 60px 20px;
-
-          text-align: center;
-
-          color: var(--muted);
-        }
-
-        .error-state {
-          color: #ef8f8f;
-        }
-
-        @media (max-width: 640px) {
-          .mpd-hero {
-            grid-template-columns: 1fr;
-          }
-
-          .detail-panel {
-            flex-direction: column;
-            align-items: flex-start;
-          }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-          .skill-card,
-          .ring-arc,
-          .stage-row-fill {
-            transition: none !important;
-          }
-        }
-      `}</style>
+      <style>{masteryStyles}</style>
 
       {/* HEADER */}
 
@@ -1130,13 +530,10 @@ export default function MasteryProgressDashboard() {
                       className="stage-row-fill"
                       style={{
                         width: `${
-                          (stageCounts[i] /
-                            skills.length) *
+                          (stageCounts[i] / skills.length) *
                           100
                         }%`,
-
-                        background:
-                          RING_COLORS[i],
+                        background: RING_COLORS[i],
                       }}
                     />
                   </span>
@@ -1170,10 +567,7 @@ export default function MasteryProgressDashboard() {
                   </div>
 
                   <div className="detail-panel__stat-value">
-                    {selectedSkill.mastery.toFixed(
-                      2
-                    )}
-                    %
+                    {selectedSkill.mastery.toFixed(2)}%
                   </div>
                 </div>
 
@@ -1183,13 +577,8 @@ export default function MasteryProgressDashboard() {
                   </div>
 
                   <div className="detail-panel__stat-value">
-                    {
-                      selectedSkill.correctAnswers
-                    }
-                    /
-                    {
-                      selectedSkill.totalQuestions
-                    }
+                    {selectedSkill.correctAnswers}/
+                    {selectedSkill.totalQuestions}
                   </div>
                 </div>
 
@@ -1199,9 +588,7 @@ export default function MasteryProgressDashboard() {
                   </div>
 
                   <div className="detail-panel__stat-value">
-                    {stageNameOf(
-                      selectedSkill.mastery
-                    )}
+                    {stageNameOf(selectedSkill.mastery)}
                   </div>
                 </div>
 
@@ -1223,14 +610,10 @@ export default function MasteryProgressDashboard() {
                   </div>
 
                   <Sparkline
-                    values={
-                      selectedSkill.history
-                    }
+                    values={selectedSkill.history}
                     color={
                       RING_COLORS[
-                        stageIndexOf(
-                          selectedSkill.mastery
-                        )
+                        stageIndexOf(selectedSkill.mastery)
                       ]
                     }
                   />
@@ -1240,9 +623,7 @@ export default function MasteryProgressDashboard() {
               <button
                 type="button"
                 className="detail-panel__close"
-                onClick={() =>
-                  setSelectedSkill(null)
-                }
+                onClick={() => setSelectedSkill(null)}
                 aria-label="Close detail panel"
               >
                 ×
@@ -1252,43 +633,490 @@ export default function MasteryProgressDashboard() {
 
           {/* SUBJECTS */}
 
-          {bySubject.map(
-            ([subject, subjectSkills]) => (
-              <div
-                className="subject-section"
-                key={subject}
-              >
-                <div className="subject-heading">
-                  <h2>{subject}</h2>
-                </div>
-
-                <div className="skill-grid">
-                  {subjectSkills.map(
-                    (skill) => (
-                      <SkillCard
-                        key={skill.id}
-                        skill={skill}
-                        selected={
-                          selectedSkill?.id ===
-                          skill.id
-                        }
-                        onSelect={(value) =>
-                          setSelectedSkill(
-                            selectedSkill?.id ===
-                              value.id
-                              ? null
-                              : value
-                          )
-                        }
-                      />
-                    )
-                  )}
-                </div>
+          {bySubject.map(([subject, subjectSkills]) => (
+            <div
+              className="subject-section"
+              key={subject}
+            >
+              <div className="subject-heading">
+                <h2>{subject}</h2>
               </div>
-            )
-          )}
+
+              <div className="skill-grid">
+                {subjectSkills.map((skill) => (
+                  <SkillCard
+                    key={skill.id}
+                    skill={skill}
+                    selected={
+                      selectedSkill?.id === skill.id
+                    }
+                    onSelect={(value) =>
+                      setSelectedSkill(
+                        selectedSkill?.id === value.id
+                          ? null
+                          : value
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
         </>
       )}
     </div>
   );
 }
+
+/* Theme CSS */
+
+const masteryStyles = `
+  .mpd-root {
+    --bg: #0F172A;
+    --panel: #1E293B;
+    --panel-raised: #243449;
+    --line: rgba(148, 163, 184, 0.2);
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+    --teal: #14B8A6;
+    --teal-light: #5EEAD4;
+    --orange: #F97316;
+
+    font-family: Inter, system-ui, sans-serif;
+
+    background:
+      radial-gradient(
+        120% 140% at 15% -10%,
+        #193448 0%,
+        var(--bg) 55%
+      );
+
+    color: var(--text);
+    min-height: 100vh;
+
+    padding:
+      40px
+      clamp(16px, 5vw, 56px)
+      64px;
+
+    box-sizing: border-box;
+  }
+
+  .mpd-root * {
+    box-sizing: border-box;
+  }
+
+  .mpd-root button {
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .mpd-root :focus-visible {
+    outline: 2px solid var(--orange);
+    outline-offset: 3px;
+  }
+
+  .mpd-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 24px;
+  }
+
+  .mpd-eyebrow {
+    font-family: monospace;
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--teal-light);
+    margin: 0 0 8px;
+  }
+
+  .mpd-title {
+    font-weight: 600;
+    font-size: clamp(26px, 3.4vw, 38px);
+    margin: 0;
+    color: var(--text);
+  }
+
+  .mpd-title span {
+    color: var(--teal-light);
+  }
+
+  .mpd-sub {
+    color: var(--muted);
+    font-size: 14px;
+    margin-top: 6px;
+  }
+
+  .student-info {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 9px 16px;
+    font-size: 13px;
+    color: var(--teal-light);
+    overflow-wrap: anywhere;
+  }
+
+  .mpd-hero {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 40px;
+    align-items: center;
+
+    background:
+      linear-gradient(
+        135deg,
+        var(--panel) 0%,
+        var(--panel-raised) 100%
+      );
+
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 28px clamp(20px, 4vw, 40px);
+    margin-bottom: 36px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.15);
+  }
+
+  .mpd-hero-num {
+    font-weight: 700;
+    font-size: clamp(56px, 9vw, 88px);
+    line-height: 1;
+    color: var(--teal-light);
+    display: flex;
+    align-items: flex-start;
+  }
+
+  .mpd-hero-num small {
+    font-family: monospace;
+    font-size: 22px;
+    margin-top: 8px;
+    color: var(--orange);
+  }
+
+  .mpd-hero-label {
+    font-family: monospace;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-top: 10px;
+  }
+
+  .stage-distribution {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .stage-row {
+    display: grid;
+    grid-template-columns: 96px 1fr 28px;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .stage-row-label {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  .stage-row-track {
+    height: 8px;
+    background: rgba(148, 163, 184, 0.13);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .stage-row-fill {
+    display: block;
+    height: 100%;
+    border-radius: 10px;
+    transition: width 0.4s ease;
+  }
+
+  .stage-row-count {
+    font-family: monospace;
+    font-size: 12px;
+    color: var(--teal-light);
+    text-align: right;
+  }
+
+  .detail-panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--teal);
+    border-radius: 14px;
+    padding: 22px 26px;
+    margin-bottom: 36px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 28px;
+    justify-content: space-between;
+    align-items: center;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  }
+
+  .detail-panel__title {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--teal-light);
+    margin: 0 0 4px;
+  }
+
+  .detail-panel__row {
+    display: flex;
+    gap: 28px;
+    flex-wrap: wrap;
+  }
+
+  .detail-panel__stat {
+    min-width: 130px;
+  }
+
+  .detail-panel__stat-label {
+    font-family: monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  .detail-panel__stat-value {
+    font-size: 14.5px;
+    color: var(--text);
+  }
+
+  .detail-panel__close {
+    background: rgba(249, 115, 22, 0.1);
+    border: 1px solid rgba(249, 115, 22, 0.4);
+    color: var(--orange);
+    border-radius: 999px;
+    width: 32px;
+    height: 32px;
+    font-size: 18px;
+    transition: 0.2s ease;
+  }
+
+  .detail-panel__close:hover {
+    background: var(--orange);
+    color: white;
+  }
+
+  .subject-section {
+    margin-bottom: 34px;
+  }
+
+  .subject-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .subject-heading h2 {
+    font-weight: 600;
+    font-size: 19px;
+    margin: 0;
+    color: var(--text);
+  }
+
+  .subject-heading::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+  }
+
+  .skill-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 14px;
+  }
+
+  .skill-card {
+    background: linear-gradient(145deg, #1E293B, #172B3B);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 18px 14px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    position: relative;
+    color: var(--text);
+    transition:
+      border-color 0.2s ease,
+      transform 0.2s ease,
+      background 0.2s ease,
+      box-shadow 0.2s ease;
+  }
+
+  .skill-card:hover {
+    border-color: var(--teal);
+    background: #243B4B;
+    transform: translateY(-3px);
+    box-shadow: 0 10px 24px rgba(20, 184, 166, 0.12);
+  }
+
+  .skill-card--selected {
+    border-color: var(--orange);
+    background: #2D3543;
+    box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.2);
+  }
+
+  .skill-card__ring-label {
+    position: absolute;
+    top: 42px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    align-items: baseline;
+    pointer-events: none;
+  }
+
+  .skill-card__pct {
+    font-family: monospace;
+    font-weight: 600;
+    font-size: 22px;
+    color: var(--text);
+  }
+
+  .skill-card__pct-sign {
+    font-family: monospace;
+    font-size: 12px;
+    color: var(--teal-light);
+    margin-left: 1px;
+  }
+
+  .skill-card__name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    margin: 0;
+    line-height: 1.3;
+  }
+
+  .skill-card__stage {
+    font-family: monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(20, 184, 166, 0.1);
+    color: var(--teal-light);
+  }
+
+  .skill-card__stage--0 {
+    color: #94A3B8;
+    background: rgba(148, 163, 184, 0.1);
+  }
+
+  .skill-card__stage--1 {
+    color: var(--teal);
+    background: rgba(20, 184, 166, 0.1);
+  }
+
+  .skill-card__stage--2 {
+    color: var(--teal-light);
+    background: rgba(94, 234, 212, 0.1);
+  }
+
+  .skill-card__stage--3 {
+    color: #FDBA74;
+    background: rgba(249, 115, 22, 0.13);
+  }
+
+  .ring-svg--active {
+    filter: drop-shadow(0 0 7px rgba(20, 184, 166, 0.35));
+  }
+
+  .ring-arc {
+    transition: stroke-dasharray 0.5s ease;
+  }
+
+  .spark-empty {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .loading-state,
+  .empty-state,
+  .error-state {
+    padding: 60px 20px;
+    text-align: center;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    line-height: 1.8;
+  }
+
+  .error-state {
+    color: #FDA4AF;
+    border-color: rgba(251, 113, 133, 0.3);
+  }
+
+  .loading-spinner {
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    margin-right: 10px;
+    vertical-align: middle;
+    border: 2px solid rgba(94, 234, 212, 0.2);
+    border-top-color: var(--teal-light);
+    border-radius: 50%;
+    animation: mpd-spin 0.8s linear infinite;
+  }
+
+  @keyframes mpd-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (max-width: 640px) {
+    .mpd-root {
+      padding: 26px 16px 44px;
+    }
+
+    .mpd-hero {
+      grid-template-columns: 1fr;
+      gap: 24px;
+    }
+
+    .detail-panel {
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 20px;
+    }
+
+    .detail-panel__row {
+      gap: 20px;
+    }
+
+    .stage-row {
+      grid-template-columns: 82px 1fr 24px;
+      gap: 8px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .skill-card,
+    .ring-arc,
+    .stage-row-fill,
+    .loading-spinner {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+`;

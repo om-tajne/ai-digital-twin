@@ -1,4 +1,12 @@
-import { useMemo, useState, useEffect, useContext, useRef } from 'react'
+
+import {
+  useMemo,
+  useState,
+  useEffect,
+  useContext,
+  useRef,
+} from "react";
+
 import {
   Button,
   Dropdown,
@@ -6,196 +14,173 @@ import {
   InputGroup,
   Modal,
   Spinner,
-} from 'react-bootstrap'
-import { AuthContext } from '../context/AuthContext'
-import FileCard from '../components/FileCard.jsx'
+} from "react-bootstrap";
 
-const API_BASE_URL = 'http://127.0.0.1:8000/api/v1'
+import { AuthContext } from "../context/AuthContext";
+import FileCard from "../components/FileCard.jsx";
+
+const API_BASE_URL = "http://127.0.0.1:8000/api/v1";
 
 const formatDate = (dateString) => {
-  if (!dateString) return 'Recently'
+  if (!dateString) return "Recently";
 
-  const date = new Date(dateString)
+  const date = new Date(dateString);
 
-  if (Number.isNaN(date.getTime())) return 'Recently'
+  if (Number.isNaN(date.getTime())) return "Recently";
 
-  return date.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  })
-}
+  return date.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+};
 
-const normalizeQuery = (value = '') => {
-  return value.trim().toLowerCase()
-}
+const normalizeQuery = (value = "") =>
+  value.trim().toLowerCase();
 
 export default function Library() {
-  const { user } = useContext(AuthContext)
+  const { user } = useContext(AuthContext);
 
-  const [documents, setDocuments] = useState([])
-  const [searchQuery, setSearchQuery] = useState('')
-  const [selectedSubject, setSelectedSubject] = useState('All')
-  const [sortMode, setSortMode] = useState('recent')
+  const [documents, setDocuments] = useState([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedSubject, setSelectedSubject] = useState("All");
+  const [sortMode, setSortMode] = useState("recent");
 
-  const [loading, setLoading] = useState(true)
-  const [isUploading, setIsUploading] = useState(false)
+  const [loading, setLoading] = useState(true);
+  const [isUploading, setIsUploading] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  const [showUploadModal, setShowUploadModal] = useState(false)
-  const [uploadFile, setUploadFile] = useState(null)
-  const [uploadSubject, setUploadSubject] = useState('')
-  const [uploadError, setUploadError] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState('')
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFile, setUploadFile] = useState(null);
+  const [uploadSubject, setUploadSubject] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const [uploadSuccess, setUploadSuccess] = useState("");
 
-  const [itemToDelete, setItemToDelete] = useState(null)
+  const [itemToDelete, setItemToDelete] = useState(null);
 
-  const fileInputRef = useRef(null)
+  const fileInputRef = useRef(null);
 
-  // ---------------------------------------------------------
   // FETCH DOCUMENTS
-  // ---------------------------------------------------------
 
   const fetchDocuments = async () => {
     if (!user?.student_id) {
-      setDocuments([])
-      setLoading(false)
-      return
+      setDocuments([]);
+      setLoading(false);
+      return;
     }
 
     try {
-      setLoading(true)
+      setLoading(true);
 
       const response = await fetch(
         `${API_BASE_URL}/documents/${user.student_id}`
-      )
+      );
 
       if (!response.ok) {
-        throw new Error('Failed to fetch documents')
+        throw new Error("Failed to fetch documents.");
       }
 
-      const data = await response.json()
+      const data = await response.json();
 
       const fetchedDocuments = Array.isArray(data.documents)
         ? data.documents.map((doc) => ({
             id: doc.document_id,
-            name: doc.filename || 'Untitled PDF',
-            subject: doc.subject || 'Uncategorized',
-            uploadedAt:
-              doc.created_at || new Date().toISOString(),
+            name: doc.filename || "Untitled PDF",
+            subject: doc.subject || "Uncategorized",
+            uploadedAt: doc.created_at || new Date().toISOString(),
             size: doc.size || null,
-            type: 'file',
+            type: "file",
           }))
-        : []
+        : [];
 
-      setDocuments(fetchedDocuments)
+      setDocuments(fetchedDocuments);
     } catch (error) {
-      console.error('Failed to fetch documents:', error)
+      console.error("Failed to fetch documents:", error);
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }
+  };
 
   useEffect(() => {
-    fetchDocuments()
-  }, [user?.student_id])
+    fetchDocuments();
+  }, [user?.student_id]);
 
-  // ---------------------------------------------------------
   // SUBJECTS
-  // ---------------------------------------------------------
 
   const subjects = useMemo(() => {
-    const subjectMap = new Map()
+    const subjectMap = new Map();
 
     documents.forEach((document) => {
-      const subject =
-        document.subject?.trim() || 'Uncategorized'
+      const subject = document.subject?.trim() || "Uncategorized";
 
       if (!subjectMap.has(subject)) {
         subjectMap.set(subject, {
           name: subject,
           count: 0,
           documents: [],
-        })
+        });
       }
 
-      const subjectData = subjectMap.get(subject)
+      const subjectData = subjectMap.get(subject);
 
-      subjectData.count += 1
-      subjectData.documents.push(document)
-    })
+      subjectData.count += 1;
+      subjectData.documents.push(document);
+    });
 
     return Array.from(subjectMap.values()).sort((a, b) =>
       a.name.localeCompare(b.name)
-    )
-  }, [documents])
+    );
+  }, [documents]);
 
-  // ---------------------------------------------------------
-  // SEARCH
-  // ---------------------------------------------------------
+  // SEARCH AND FILTER
 
-  const query = normalizeQuery(searchQuery)
+  const query = normalizeQuery(searchQuery);
 
   const filteredDocuments = useMemo(() => {
-    let result = [...documents]
+    let result = [...documents];
 
-    // Subject filter
-    if (selectedSubject !== 'All') {
+    if (selectedSubject !== "All") {
       result = result.filter(
-        (document) =>
-          document.subject === selectedSubject
-      )
+        (document) => document.subject === selectedSubject
+      );
     }
 
-    // Search filter
     if (query) {
       result = result.filter((document) => {
-        const fileName =
-          document.name?.toLowerCase() || ''
-
-        const subject =
-          document.subject?.toLowerCase() || ''
+        const fileName = document.name?.toLowerCase() || "";
+        const subject = document.subject?.toLowerCase() || "";
 
         return (
           fileName.includes(query) ||
           subject.includes(query)
-        )
-      })
+        );
+      });
     }
 
-    // Sorting
     result.sort((left, right) => {
       switch (sortMode) {
-        case 'name-asc':
-          return left.name.localeCompare(right.name)
+        case "name-asc":
+          return left.name.localeCompare(right.name);
 
-        case 'name-desc':
-          return right.name.localeCompare(left.name)
+        case "name-desc":
+          return right.name.localeCompare(left.name);
 
-        case 'subject':
-          return left.subject.localeCompare(
-            right.subject
-          )
+        case "subject":
+          return left.subject.localeCompare(right.subject);
 
-        case 'recent':
+        case "recent":
         default:
           return (
             new Date(right.uploadedAt).getTime() -
             new Date(left.uploadedAt).getTime()
-          )
+          );
       }
-    })
+    });
 
-    return result
-  }, [
-    documents,
-    selectedSubject,
-    query,
-    sortMode,
-  ])
+    return result;
+  }, [documents, selectedSubject, query, sortMode]);
 
-  // ---------------------------------------------------------
   // RECENT DOCUMENTS
-  // ---------------------------------------------------------
 
   const recentDocuments = useMemo(() => {
     return [...documents]
@@ -204,259 +189,220 @@ export default function Library() {
           new Date(b.uploadedAt).getTime() -
           new Date(a.uploadedAt).getTime()
       )
-      .slice(0, 6)
-  }, [documents])
+      .slice(0, 6);
+  }, [documents]);
 
-  // ---------------------------------------------------------
-  // UPLOAD
-  // ---------------------------------------------------------
+  // UPLOAD MODAL RESET
 
   const resetUploadModal = () => {
-    setShowUploadModal(false)
-    setUploadFile(null)
-    setUploadSubject('')
-    setUploadError('')
-    setUploadSuccess('')
+    if (isUploading) return;
+
+    setShowUploadModal(false);
+    setUploadFile(null);
+    setUploadSubject("");
+    setUploadError("");
+    setUploadSuccess("");
 
     if (fileInputRef.current) {
-      fileInputRef.current.value = ''
+      fileInputRef.current.value = "";
     }
-  }
+  };
+
+  // SELECT PDF
 
   const handleSelectFile = (event) => {
-    const selectedFile = event.target.files?.[0]
+    const selectedFile = event.target.files?.[0];
 
-    setUploadError('')
-    setUploadSuccess('')
+    setUploadError("");
+    setUploadSuccess("");
 
     if (!selectedFile) {
-      setUploadFile(null)
-      return
+      setUploadFile(null);
+      return;
     }
 
     const isPDF =
-      selectedFile.type === 'application/pdf' ||
-      selectedFile.name
-        .toLowerCase()
-        .endsWith('.pdf')
+      selectedFile.type === "application/pdf" ||
+      selectedFile.name.toLowerCase().endsWith(".pdf");
 
     if (!isPDF) {
-      setUploadFile(null)
-      setUploadError(
-        'Only PDF files are supported.'
-      )
-      return
+      setUploadFile(null);
+      setUploadError("Only PDF files are supported.");
+      event.target.value = "";
+      return;
     }
 
-    setUploadFile(selectedFile)
-  }
+    setUploadFile(selectedFile);
+  };
+
+  // UPLOAD PDF
 
   const handleUpload = async () => {
-    setUploadError('')
-    setUploadSuccess('')
+    setUploadError("");
+    setUploadSuccess("");
 
     if (!uploadSubject.trim()) {
-      setUploadError(
-        'Please enter the subject name.'
-      )
-      return
+      setUploadError("Please enter the subject name.");
+      return;
     }
 
     if (!uploadFile) {
-      setUploadError(
-        'Please select a PDF file.'
-      )
-      return
+      setUploadError("Please select a PDF file.");
+      return;
     }
 
     if (!user?.student_id) {
-      setUploadError(
-        'Student ID not found. Please login again.'
-      )
-      return
+      setUploadError("Student ID not found. Please login again.");
+      return;
     }
 
     try {
-      setIsUploading(true)
+      setIsUploading(true);
 
-      const formData = new FormData()
+      const formData = new FormData();
 
-      formData.append(
-        'file',
-        uploadFile
-      )
-
-      formData.append(
-        'subject',
-        uploadSubject.trim()
-      )
-
-      formData.append(
-        'student_id',
-        user.student_id
-      )
+      formData.append("file", uploadFile);
+      formData.append("subject", uploadSubject.trim());
+      formData.append("student_id", user.student_id);
 
       const response = await fetch(
         `${API_BASE_URL}/upload-pdf`,
         {
-          method: 'POST',
+          method: "POST",
           body: formData,
         }
-      )
+      );
 
-      const data = await response.json()
+      const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.detail ||
-            'PDF upload failed.'
-        )
+        throw new Error(data.detail || "PDF upload failed.");
       }
 
       setUploadSuccess(
         `${uploadFile.name} uploaded successfully.`
-      )
+      );
 
-      // Refresh library
-      await fetchDocuments()
-
-      setUploadFile(null)
-      setUploadSubject('')
+      setUploadFile(null);
+      setUploadSubject("");
 
       if (fileInputRef.current) {
-        fileInputRef.current.value = ''
+        fileInputRef.current.value = "";
       }
 
-      // Keep success message visible briefly
-      setTimeout(() => {
-        setShowUploadModal(false)
-        setUploadSuccess('')
-      }, 1200)
+      // Refresh document list after successful upload
+      await fetchDocuments();
+
+      // Close modal after success
+      window.setTimeout(() => {
+        setShowUploadModal(false);
+        setUploadSuccess("");
+      }, 1200);
+
     } catch (error) {
-      console.error(
-        'Upload error:',
-        error
-      )
+      console.error("Upload error:", error);
 
       setUploadError(
-        error.message ||
-          'Something went wrong while uploading.'
-      )
+        error.message || "Something went wrong while uploading."
+      );
     } finally {
-      setIsUploading(false)
+      setIsUploading(false);
     }
-  }
+  };
 
-  // ---------------------------------------------------------
-  // DELETE - FRONTEND READY
-  // ---------------------------------------------------------
+  // DELETE DOCUMENT
 
   const handleDelete = (document) => {
-    setItemToDelete(document)
-  }
+    setItemToDelete(document);
+  };
 
   const handleConfirmDelete = async () => {
-  if (!itemToDelete) return
+    if (!itemToDelete || isDeleting) return;
 
-  try {
-    const response = await fetch(
-      `${API_BASE_URL}/documents/${itemToDelete.id}`,
-      {
-        method: 'DELETE',
+    try {
+      setIsDeleting(true);
+
+      const response = await fetch(
+        `${API_BASE_URL}/documents/${itemToDelete.id}`,
+        {
+          method: "DELETE",
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || "Failed to delete document."
+        );
       }
-    )
 
-    const data = await response.json()
+      setDocuments((previous) =>
+        previous.filter(
+          (document) => document.id !== itemToDelete.id
+        )
+      );
 
-    if (!response.ok) {
-      throw new Error(
-        data.detail || 'Failed to delete document.'
-      )
-    }
+      setItemToDelete(null);
 
-    // Remove from UI only after successful backend deletion
-    setDocuments((previous) =>
-      previous.filter(
-        (document) =>
-          document.id !== itemToDelete.id
-      )
-    )
+      setSelectedSubject((currentSubject) => {
+        if (currentSubject !== itemToDelete.subject) {
+          return currentSubject;
+        }
 
-    // If deleted document was the selected subject,
-    // check whether any documents remain for that subject
-    if (
-      selectedSubject === itemToDelete.subject
-    ) {
-      const remainingInSubject =
-        documents.filter(
+        const remaining = documents.filter(
           (document) =>
             document.id !== itemToDelete.id &&
-            document.subject ===
-              itemToDelete.subject
-        )
+            document.subject === itemToDelete.subject
+        );
 
-      if (remainingInSubject.length === 0) {
-        setSelectedSubject('All')
-      }
+        return remaining.length === 0 ? "All" : currentSubject;
+      });
+
+    } catch (error) {
+      console.error("Delete error:", error);
+
+      alert(
+        error.message ||
+          "Something went wrong while deleting the document."
+      );
+    } finally {
+      setIsDeleting(false);
     }
+  };
 
-    setItemToDelete(null)
-
-  } catch (error) {
-    console.error(
-      'Delete error:',
-      error
-    )
-
-    alert(
-      error.message ||
-        'Something went wrong while deleting the document.'
-    )
-  }
-}
-
-  // ---------------------------------------------------------
   // SUBJECT SELECTION
-  // ---------------------------------------------------------
 
   const handleSubjectClick = (subject) => {
-    setSelectedSubject(subject)
-    setSearchQuery('')
+    setSelectedSubject(subject);
+    setSearchQuery("");
 
     window.scrollTo({
       top: 0,
-      behavior: 'smooth',
-    })
-  }
+      behavior: "smooth",
+    });
+  };
 
-  // ---------------------------------------------------------
   // OPEN FILE
-  // ---------------------------------------------------------
 
   const handleOpenFile = (file) => {
-    console.log('Open file:', file)
+    console.log("Open file:", file);
 
-    // Future:
-    // backend PDF view/download endpoint can be connected here.
-  }
+    // PDF view/download endpoint can be connected here later.
+  };
 
-  // ---------------------------------------------------------
   // EMPTY STATES
-  // ---------------------------------------------------------
 
-  const hasDocuments = documents.length > 0
+  const hasDocuments = documents.length > 0;
 
   const noSearchResults =
-    hasDocuments &&
-    filteredDocuments.length === 0
+    hasDocuments && filteredDocuments.length === 0;
 
   return (
     <>
       <div className="library-page min-vh-100 text-light">
 
-        {/* =====================================================
-            HEADER
-        ====================================================== */}
+        {/* HEADER */}
 
         <header className="library-header">
           <div className="library-header-inner">
@@ -467,10 +413,7 @@ export default function Library() {
               </div>
 
               <div>
-                <div className="library-title">
-                  My Library
-                </div>
-
+                <div className="library-title">My Library</div>
                 <div className="library-subtitle">
                   Your study materials in one place
                 </div>
@@ -488,9 +431,7 @@ export default function Library() {
                   placeholder="Search notes, PDFs or subjects..."
                   value={searchQuery}
                   onChange={(event) =>
-                    setSearchQuery(
-                      event.target.value
-                    )
+                    setSearchQuery(event.target.value)
                   }
                 />
 
@@ -498,9 +439,7 @@ export default function Library() {
                   <Button
                     variant="link"
                     className="library-search-clear"
-                    onClick={() =>
-                      setSearchQuery('')
-                    }
+                    onClick={() => setSearchQuery("")}
                   >
                     <i className="bi bi-x-lg" />
                   </Button>
@@ -511,26 +450,23 @@ export default function Library() {
             <Button
               className="library-upload-header-btn"
               onClick={() => {
-                setUploadError('')
-                setUploadSuccess('')
-                setShowUploadModal(true)
+                setUploadError("");
+                setUploadSuccess("");
+                setShowUploadModal(true);
               }}
             >
               <i className="bi bi-cloud-arrow-up me-2" />
               Upload PDF
             </Button>
+
           </div>
         </header>
 
-        {/* =====================================================
-            MAIN
-        ====================================================== */}
+        {/* MAIN CONTENT */}
 
         <main className="library-main">
 
-          {/* ===================================================
-              STATS
-          ==================================================== */}
+          {/* STATS */}
 
           <section className="library-stats">
 
@@ -543,7 +479,6 @@ export default function Library() {
                 <div className="library-stat-value">
                   {subjects.length}
                 </div>
-
                 <div className="library-stat-label">
                   Subjects
                 </div>
@@ -559,7 +494,6 @@ export default function Library() {
                 <div className="library-stat-value">
                   {documents.length}
                 </div>
-
                 <div className="library-stat-label">
                   Documents
                 </div>
@@ -575,7 +509,6 @@ export default function Library() {
                 <div className="library-stat-value">
                   {recentDocuments.length}
                 </div>
-
                 <div className="library-stat-label">
                   Recent
                 </div>
@@ -584,45 +517,32 @@ export default function Library() {
 
           </section>
 
-          {/* ===================================================
-              SUBJECTS
-          ==================================================== */}
+          {/* SUBJECTS */}
 
           <section className="library-section">
 
             <div className="library-section-header">
-
               <div>
-                <h2>
-                  Subjects
-                </h2>
-
-                <p>
-                  Browse your study material by subject
-                </p>
+                <h2>Subjects</h2>
+                <p>Browse your study material by subject</p>
               </div>
 
-              {selectedSubject !== 'All' && (
+              {selectedSubject !== "All" && (
                 <Button
                   variant="link"
                   className="library-clear-filter"
-                  onClick={() =>
-                    setSelectedSubject('All')
-                  }
+                  onClick={() => setSelectedSubject("All")}
                 >
                   View All
                   <i className="bi bi-arrow-right ms-2" />
                 </Button>
               )}
-
             </div>
 
             {loading ? (
               <div className="library-loading">
                 <Spinner animation="border" />
-                <span>
-                  Loading your subjects...
-                </span>
+                <span>Loading your subjects...</span>
               </div>
             ) : subjects.length === 0 ? (
               <div className="library-empty">
@@ -630,19 +550,12 @@ export default function Library() {
                   <i className="bi bi-journal-x" />
                 </div>
 
-                <h4>
-                  No subjects yet
-                </h4>
-
-                <p>
-                  Upload your first PDF to create a subject.
-                </p>
+                <h4>No subjects yet</h4>
+                <p>Upload your first PDF to create a subject.</p>
 
                 <Button
                   className="library-primary-btn"
-                  onClick={() =>
-                    setShowUploadModal(true)
-                  }
+                  onClick={() => setShowUploadModal(true)}
                 >
                   <i className="bi bi-plus-lg me-2" />
                   Upload Study Material
@@ -651,25 +564,21 @@ export default function Library() {
             ) : (
               <div className="subject-grid">
 
-                {/* ALL SUBJECTS CARD */}
-
                 <button
                   type="button"
                   className={`subject-card ${
-                    selectedSubject === 'All'
-                      ? 'subject-card-active'
-                      : ''
+                    selectedSubject === "All"
+                      ? "subject-card-active"
+                      : ""
                   }`}
-                  onClick={() =>
-                    handleSubjectClick('All')
-                  }
+                  onClick={() => handleSubjectClick("All")}
                 >
                   <div className="subject-card-top">
                     <div className="subject-folder all-folder">
                       <i className="bi bi-collection-fill" />
                     </div>
 
-                    {selectedSubject === 'All' && (
+                    {selectedSubject === "All" && (
                       <span className="subject-selected">
                         Selected
                       </span>
@@ -681,17 +590,11 @@ export default function Library() {
                   </div>
 
                   <div className="subject-card-meta">
-                    {documents.length}{' '}
-                    {documents.length === 1
-                      ? 'Document'
-                      : 'Documents'}
+                    {documents.length} Documents
                   </div>
 
                   <div className="subject-card-footer">
-                    <span>
-                      View library
-                    </span>
-
+                    <span>View library</span>
                     <i className="bi bi-arrow-up-right" />
                   </div>
                 </button>
@@ -701,26 +604,22 @@ export default function Library() {
                     type="button"
                     className={`subject-card ${
                       selectedSubject === subject.name
-                        ? 'subject-card-active'
-                        : ''
+                        ? "subject-card-active"
+                        : ""
                     }`}
                     key={subject.name}
                     onClick={() =>
-                      handleSubjectClick(
-                        subject.name
-                      )
+                      handleSubjectClick(subject.name)
                     }
                   >
                     <div className="subject-card-top">
-
                       <div
                         className={`subject-folder folder-${index % 5}`}
                       >
                         <i className="bi bi-folder-fill" />
                       </div>
 
-                      {selectedSubject ===
-                        subject.name && (
+                      {selectedSubject === subject.name && (
                         <span className="subject-selected">
                           Selected
                         </span>
@@ -735,17 +634,14 @@ export default function Library() {
                     </div>
 
                     <div className="subject-card-meta">
-                      {subject.count}{' '}
+                      {subject.count}{" "}
                       {subject.count === 1
-                        ? 'Document'
-                        : 'Documents'}
+                        ? "Document"
+                        : "Documents"}
                     </div>
 
                     <div className="subject-card-footer">
-                      <span>
-                        Open subject
-                      </span>
-
+                      <span>Open subject</span>
                       <i className="bi bi-arrow-up-right" />
                     </div>
                   </button>
@@ -755,19 +651,16 @@ export default function Library() {
             )}
           </section>
 
-          {/* ===================================================
-              DOCUMENTS
-          ==================================================== */}
+          {/* DOCUMENTS */}
 
           <section className="library-section documents-section">
 
             <div className="library-section-header">
-
               <div>
                 <div className="documents-heading-row">
                   <h2>
-                    {selectedSubject === 'All'
-                      ? 'All Documents'
+                    {selectedSubject === "All"
+                      ? "All Documents"
                       : selectedSubject}
                   </h2>
 
@@ -777,8 +670,8 @@ export default function Library() {
                 </div>
 
                 <p>
-                  {selectedSubject === 'All'
-                    ? 'All your uploaded study material'
+                  {selectedSubject === "All"
+                    ? "All your uploaded study material"
                     : `Documents uploaded for ${selectedSubject}`}
                 </p>
               </div>
@@ -797,63 +690,44 @@ export default function Library() {
                   className="library-dropdown"
                 >
                   <Dropdown.Item
-                    active={
-                      sortMode === 'recent'
-                    }
-                    onClick={() =>
-                      setSortMode('recent')
-                    }
+                    active={sortMode === "recent"}
+                    onClick={() => setSortMode("recent")}
                   >
                     <i className="bi bi-clock me-2" />
                     Recently added
                   </Dropdown.Item>
 
                   <Dropdown.Item
-                    active={
-                      sortMode === 'name-asc'
-                    }
-                    onClick={() =>
-                      setSortMode('name-asc')
-                    }
+                    active={sortMode === "name-asc"}
+                    onClick={() => setSortMode("name-asc")}
                   >
                     <i className="bi bi-sort-alpha-down me-2" />
                     Name A to Z
                   </Dropdown.Item>
 
                   <Dropdown.Item
-                    active={
-                      sortMode === 'name-desc'
-                    }
-                    onClick={() =>
-                      setSortMode('name-desc')
-                    }
+                    active={sortMode === "name-desc"}
+                    onClick={() => setSortMode("name-desc")}
                   >
                     <i className="bi bi-sort-alpha-up me-2" />
                     Name Z to A
                   </Dropdown.Item>
 
                   <Dropdown.Item
-                    active={
-                      sortMode === 'subject'
-                    }
-                    onClick={() =>
-                      setSortMode('subject')
-                    }
+                    active={sortMode === "subject"}
+                    onClick={() => setSortMode("subject")}
                   >
                     <i className="bi bi-bookmark me-2" />
                     By subject
                   </Dropdown.Item>
                 </Dropdown.Menu>
               </Dropdown>
-
             </div>
 
             {loading ? (
               <div className="library-loading">
                 <Spinner animation="border" />
-                <span>
-                  Loading documents...
-                </span>
+                <span>Loading documents...</span>
               </div>
             ) : noSearchResults ? (
               <div className="library-empty small-empty">
@@ -861,20 +735,15 @@ export default function Library() {
                   <i className="bi bi-search" />
                 </div>
 
-                <h4>
-                  No documents found
-                </h4>
-
-                <p>
-                  Try a different file name or subject.
-                </p>
+                <h4>No documents found</h4>
+                <p>Try a different file name or subject.</p>
 
                 <Button
                   variant="link"
                   className="library-clear-filter"
                   onClick={() => {
-                    setSearchQuery('')
-                    setSelectedSubject('All')
+                    setSearchQuery("");
+                    setSelectedSubject("All");
                   }}
                 >
                   Clear filters
@@ -886,19 +755,12 @@ export default function Library() {
                   <i className="bi bi-file-earmark-x" />
                 </div>
 
-                <h4>
-                  No documents here
-                </h4>
-
-                <p>
-                  Upload a PDF to start building your library.
-                </p>
+                <h4>No documents here</h4>
+                <p>Upload a PDF to start building your library.</p>
 
                 <Button
                   className="library-primary-btn"
-                  onClick={() =>
-                    setShowUploadModal(true)
-                  }
+                  onClick={() => setShowUploadModal(true)}
                 >
                   <i className="bi bi-cloud-arrow-up me-2" />
                   Upload PDF
@@ -906,7 +768,6 @@ export default function Library() {
               </div>
             ) : (
               <div className="document-grid">
-
                 {filteredDocuments.map((file) => (
                   <div
                     className="document-wrapper"
@@ -914,52 +775,48 @@ export default function Library() {
                   >
                     <FileCard
                       file={file}
-                      onClick={() =>
-                        handleOpenFile(file)
-                      }
-                      onDelete={() =>
-                        handleDelete(file)
-                      }
+                      onClick={() => handleOpenFile(file)}
+                      onDelete={() => handleDelete(file)}
                     />
 
-                    
+                    <div className="document-extra-info">
+                      <span className="document-subject">
+                        <i className="bi bi-folder2 me-1" />
+                        {file.subject}
+                      </span>
+
+                      <span className="document-date">
+                        {formatDate(file.uploadedAt)}
+                      </span>
+                    </div>
                   </div>
                 ))}
-
               </div>
             )}
           </section>
 
         </main>
 
-        {/* =====================================================
-            FLOATING UPLOAD BUTTON
-        ====================================================== */}
+        {/* FLOATING UPLOAD BUTTON */}
 
         <button
           type="button"
           className="library-floating-upload"
           onClick={() => {
-            setUploadError('')
-            setUploadSuccess('')
-            setShowUploadModal(true)
+            setUploadError("");
+            setUploadSuccess("");
+            setShowUploadModal(true);
           }}
           aria-label="Upload PDF"
         >
           <i className="bi bi-plus-lg" />
         </button>
 
-        {/* =====================================================
-            UPLOAD MODAL
-        ====================================================== */}
+        {/* UPLOAD MODAL */}
 
         <Modal
           show={showUploadModal}
-          onHide={() => {
-            if (!isUploading) {
-              resetUploadModal()
-            }
-          }}
+          onHide={resetUploadModal}
           centered
           contentClassName="library-upload-modal"
         >
@@ -969,10 +826,7 @@ export default function Library() {
             className="border-0"
           >
             <div>
-              <Modal.Title>
-                Upload Study Material
-              </Modal.Title>
-
+              <Modal.Title>Upload Study Material</Modal.Title>
               <div className="upload-modal-subtitle">
                 Add a PDF to your study library
               </div>
@@ -980,39 +834,30 @@ export default function Library() {
           </Modal.Header>
 
           <Modal.Body>
-
             {uploadError && (
               <div className="upload-alert upload-alert-error">
                 <i className="bi bi-exclamation-circle-fill" />
-                <span>
-                  {uploadError}
-                </span>
+                <span>{uploadError}</span>
               </div>
             )}
 
             {uploadSuccess && (
               <div className="upload-alert upload-alert-success">
                 <i className="bi bi-check-circle-fill" />
-                <span>
-                  {uploadSuccess}
-                </span>
+                <span>{uploadSuccess}</span>
               </div>
             )}
 
             <Form.Group className="mb-4">
-              <Form.Label>
-                Subject Name
-              </Form.Label>
+              <Form.Label>Subject Name</Form.Label>
 
               <Form.Control
                 type="text"
                 placeholder="e.g. Operating Systems"
                 value={uploadSubject}
                 onChange={(event) => {
-                  setUploadSubject(
-                    event.target.value
-                  )
-                  setUploadError('')
+                  setUploadSubject(event.target.value);
+                  setUploadError("");
                 }}
                 disabled={isUploading}
               />
@@ -1023,19 +868,14 @@ export default function Library() {
             </Form.Group>
 
             <Form.Group>
-              <Form.Label>
-                PDF Document
-              </Form.Label>
+              <Form.Label>PDF Document</Form.Label>
 
               <div
                 className={`upload-drop-zone ${
-                  uploadFile
-                    ? 'upload-drop-zone-selected'
-                    : ''
+                  uploadFile ? "upload-drop-zone-selected" : ""
                 }`}
                 onClick={() =>
-                  !isUploading &&
-                  fileInputRef.current?.click()
+                  !isUploading && fileInputRef.current?.click()
                 }
               >
                 <input
@@ -1043,9 +883,7 @@ export default function Library() {
                   type="file"
                   accept=".pdf,application/pdf"
                   hidden
-                  onChange={
-                    handleSelectFile
-                  }
+                  onChange={handleSelectFile}
                   disabled={isUploading}
                 />
 
@@ -1060,25 +898,15 @@ export default function Library() {
                     </div>
 
                     <div className="upload-selected-size">
-                      {(
-                        uploadFile.size /
-                        1024 /
-                        1024
-                      ).toFixed(2)}{' '}
-                      MB
+                      {(uploadFile.size / 1024 / 1024).toFixed(2)} MB
                     </div>
 
                     <button
                       type="button"
                       className="upload-change-btn"
                       onClick={(event) => {
-                        event.stopPropagation()
-
-                        if (
-                          fileInputRef.current
-                        ) {
-                          fileInputRef.current.click()
-                        }
+                        event.stopPropagation();
+                        fileInputRef.current?.click();
                       }}
                     >
                       Change PDF
@@ -1105,13 +933,10 @@ export default function Library() {
                 )}
               </div>
             </Form.Group>
-
           </Modal.Body>
 
           <Modal.Footer className="border-0">
-
             <Button
-              variant="dark"
               className="upload-cancel-btn"
               onClick={resetUploadModal}
               disabled={isUploading}
@@ -1130,10 +955,7 @@ export default function Library() {
             >
               {isUploading ? (
                 <>
-                  <Spinner
-                    size="sm"
-                    className="me-2"
-                  />
+                  <Spinner size="sm" className="me-2" />
                   Uploading...
                 </>
               ) : (
@@ -1143,19 +965,14 @@ export default function Library() {
                 </>
               )}
             </Button>
-
           </Modal.Footer>
         </Modal>
 
-        {/* =====================================================
-            DELETE MODAL
-        ====================================================== */}
+        {/* DELETE MODAL */}
 
         <Modal
           show={itemToDelete !== null}
-          onHide={() =>
-            setItemToDelete(null)
-          }
+          onHide={() => !isDeleting && setItemToDelete(null)}
           centered
           contentClassName="library-delete-modal"
         >
@@ -1164,41 +981,27 @@ export default function Library() {
             closeVariant="white"
             className="border-0"
           >
-            <Modal.Title>
-              Delete Document
-            </Modal.Title>
+            <Modal.Title>Delete Document</Modal.Title>
           </Modal.Header>
 
           <Modal.Body>
-
             <div className="delete-warning-icon">
               <i className="bi bi-trash3-fill" />
             </div>
 
-            <h5>
-              Delete this document?
-            </h5>
+            <h5>Delete this document?</h5>
 
             <p>
               You are about to delete
-              <strong>
-                {' '}
-                {itemToDelete?.name}
-              </strong>
-              .
+              <strong> {itemToDelete?.name}</strong>.
             </p>
 
             <div className="delete-document-info">
               <i className="bi bi-file-earmark-pdf-fill" />
 
               <div>
-                <div>
-                  {itemToDelete?.name}
-                </div>
-
-                <small>
-                  {itemToDelete?.subject}
-                </small>
+                <div>{itemToDelete?.name}</div>
+                <small>{itemToDelete?.subject}</small>
               </div>
             </div>
 
@@ -1206,57 +1009,49 @@ export default function Library() {
               <i className="bi bi-info-circle me-2" />
               This action cannot be undone.
             </div>
-
           </Modal.Body>
 
           <Modal.Footer className="border-0">
-
             <Button
-              variant="dark"
               className="upload-cancel-btn"
-              onClick={() =>
-                setItemToDelete(null)
-              }
+              onClick={() => setItemToDelete(null)}
+              disabled={isDeleting}
             >
               Cancel
             </Button>
 
             <Button
               className="delete-confirm-btn"
-              onClick={
-                handleConfirmDelete
-              }
+              onClick={handleConfirmDelete}
+              disabled={isDeleting}
             >
-              <i className="bi bi-trash3 me-2" />
-              Delete
+              {isDeleting ? (
+                <>
+                  <Spinner size="sm" className="me-2" />
+                  Deleting...
+                </>
+              ) : (
+                <>
+                  <i className="bi bi-trash3 me-2" />
+                  Delete
+                </>
+              )}
             </Button>
-
           </Modal.Footer>
         </Modal>
 
       </div>
 
-      {/* =======================================================
-          PAGE STYLES
-      ======================================================== */}
+      {/* ALL PAGE STYLES */}
 
       <style>{`
 
-        .library-page {
-          background:
-            radial-gradient(
-              circle at 10% 0%,
-              rgba(56, 189, 248, 0.08),
-              transparent 28%
-            ),
-            radial-gradient(
-              circle at 90% 10%,
-              rgba(99, 102, 241, 0.07),
-              transparent 30%
-            ),
-            #0b1120;
+        /* MAIN PAGE */
 
+        .library-page {
+          background: #0F172A;
           min-height: 100vh;
+          color: #F8FAFC;
         }
 
         /* HEADER */
@@ -1265,20 +1060,16 @@ export default function Library() {
           position: sticky;
           top: 0;
           z-index: 1000;
-
-          background: rgba(11, 17, 32, 0.88);
+          background: rgba(15, 23, 42, 0.96);
           backdrop-filter: blur(18px);
-
-          border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+          border-bottom: 1px solid rgba(94, 234, 212, 0.15);
         }
 
         .library-header-inner {
           min-height: 76px;
           max-width: 1500px;
           margin: auto;
-
           padding: 0 28px;
-
           display: grid;
           grid-template-columns: 1fr minmax(300px, 620px) 1fr;
           align-items: center;
@@ -1292,94 +1083,98 @@ export default function Library() {
         }
 
         .library-brand-icon {
-          width: 42px;
-          height: 42px;
-
+          width: 44px;
+          height: 44px;
           display: flex;
           align-items: center;
           justify-content: center;
-
           border-radius: 13px;
-
-          background: linear-gradient(
-            135deg,
-            #38bdf8,
-            #6366f1
-          );
-
-          color: white;
+          background: linear-gradient(135deg, #14B8A6, #0F766E);
+          color: #FFFFFF;
           font-size: 20px;
-
-          box-shadow:
-            0 8px 30px rgba(56, 189, 248, 0.18);
+          box-shadow: 0 6px 20px rgba(20, 184, 166, 0.2);
         }
 
         .library-title {
           font-size: 21px;
           font-weight: 700;
-          letter-spacing: -0.3px;
+          color: #F8FAFC;
         }
 
         .library-subtitle {
-          color: #7f8ca3;
+          color: #94A3B8;
           font-size: 12px;
           margin-top: 2px;
         }
 
+        /* SEARCH */
+
         .library-search .input-group {
           height: 44px;
-
-          background: rgba(15, 23, 42, 0.8);
-
-          border: 1px solid #263247;
-          border-radius: 13px;
-
+          background: #1E293B;
+          border: 1px solid #334155;
+          border-radius: 12px;
           overflow: hidden;
+          transition: border-color 0.2s ease;
+        }
+
+        .library-search .input-group:focus-within {
+          border-color: #14B8A6;
+          box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.1);
         }
 
         .library-search .input-group-text {
           background: transparent;
           border: 0;
-          color: #64748b;
+          color: #5EEAD4;
           padding-left: 15px;
         }
 
         .library-search .form-control {
           background: transparent;
           border: 0;
-          color: #e5e7eb;
+          color: #F8FAFC;
           box-shadow: none;
           font-size: 14px;
         }
 
         .library-search .form-control::placeholder {
-          color: #64748b;
+          color: #94A3B8;
         }
 
         .library-search-clear {
-          color: #64748b !important;
+          color: #94A3B8 !important;
           text-decoration: none;
+        }
+
+        .library-search-clear:hover {
+          color: #F97316 !important;
+        }
+
+        /* BUTTONS */
+
+        .library-upload-header-btn,
+        .library-primary-btn,
+        .upload-submit-btn {
+          border: 0 !important;
+          border-radius: 10px !important;
+          background: #14B8A6 !important;
+          color: #0F172A !important;
+          font-weight: 700 !important;
+          transition: all 0.25s ease;
         }
 
         .library-upload-header-btn {
           justify-self: end;
+          padding: 11px 18px !important;
+        }
 
-          border: 0 !important;
-          border-radius: 11px !important;
-
-          padding: 10px 17px !important;
-
-          background: linear-gradient(
-            135deg,
-            #38bdf8,
-            #6366f1
-          ) !important;
-
-          color: white !important;
-          font-weight: 600 !important;
-
-          box-shadow:
-            0 8px 25px rgba(56, 189, 248, 0.15);
+        .library-upload-header-btn:hover,
+        .library-primary-btn:hover,
+        .upload-submit-btn:hover {
+          background: #F97316 !important;
+          color: #FFFFFF !important;
+          transform: translateY(-2px);
         }
 
         /* MAIN */
@@ -1403,57 +1198,54 @@ export default function Library() {
           display: flex;
           align-items: center;
           gap: 15px;
-
           padding: 20px;
+          background: linear-gradient(145deg, #1E293B, #102A35);
+          border: 1px solid rgba(94, 234, 212, 0.15);
+          border-radius: 17px;
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
+          transition: all 0.25s ease;
+        }
 
-          background: rgba(18, 25, 41, 0.78);
-
-          border: 1px solid rgba(148, 163, 184, 0.12);
-          border-radius: 18px;
-
-          box-shadow:
-            0 12px 35px rgba(0, 0, 0, 0.15);
+        .library-stat-card:hover {
+          border-color: #14B8A6;
+          transform: translateY(-3px);
         }
 
         .library-stat-icon {
           width: 46px;
           height: 46px;
-
           flex-shrink: 0;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
-          border-radius: 14px;
-
+          border-radius: 13px;
           font-size: 19px;
         }
 
         .subject-icon {
-          background: rgba(56, 189, 248, 0.12);
-          color: #38bdf8;
+          background: rgba(20, 184, 166, 0.14);
+          color: #5EEAD4;
         }
 
         .document-icon {
-          background: rgba(168, 85, 247, 0.12);
-          color: #c084fc;
+          background: rgba(249, 115, 22, 0.13);
+          color: #FB923C;
         }
 
         .recent-icon {
-          background: rgba(34, 197, 94, 0.12);
-          color: #4ade80;
+          background: rgba(94, 234, 212, 0.12);
+          color: #5EEAD4;
         }
 
         .library-stat-value {
           font-size: 24px;
           font-weight: 700;
+          color: #F8FAFC;
         }
 
         .library-stat-label {
-          color: #7f8ca3;
+          color: #94A3B8;
           font-size: 13px;
-          margin-top: 1px;
         }
 
         /* SECTION */
@@ -1467,215 +1259,169 @@ export default function Library() {
           align-items: flex-end;
           justify-content: space-between;
           gap: 20px;
-
           margin-bottom: 20px;
         }
 
         .library-section-header h2 {
           margin: 0;
+          color: #F8FAFC;
           font-size: 22px;
           font-weight: 700;
-          letter-spacing: -0.3px;
         }
 
         .library-section-header p {
           margin: 6px 0 0;
-          color: #718096;
+          color: #94A3B8;
           font-size: 13px;
         }
 
         .library-clear-filter {
-          color: #38bdf8 !important;
+          color: #5EEAD4 !important;
           text-decoration: none !important;
           font-size: 13px;
         }
 
-        /* SUBJECTS */
+        .library-clear-filter:hover {
+          color: #F97316 !important;
+        }
+
+        /* SUBJECT CARDS */
 
         .subject-grid {
           display: grid;
-          grid-template-columns:
-            repeat(
-              auto-fill,
-              minmax(210px, 1fr)
-            );
-
+          grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
           gap: 15px;
         }
 
         .subject-card {
           position: relative;
-
           min-height: 190px;
-
           padding: 19px;
-
           text-align: left;
-
-          color: #e5e7eb;
-
-          background:
-            linear-gradient(
-              145deg,
-              rgba(20, 30, 48, 0.98),
-              rgba(13, 20, 34, 0.98)
-            );
-
-          border: 1px solid rgba(148, 163, 184, 0.13);
-          border-radius: 19px;
-
+          color: #F8FAFC;
+          background: linear-gradient(145deg, #1E293B, #102A35);
+          border: 1px solid rgba(94, 234, 212, 0.16);
+          border-radius: 17px;
           cursor: pointer;
-
-          transition:
-            transform 0.2s ease,
-            border-color 0.2s ease,
-            box-shadow 0.2s ease;
+          transition: all 0.25s ease;
         }
 
         .subject-card:hover {
-          transform: translateY(-4px);
+          transform: translateY(-5px);
+          background: linear-gradient(145deg, #F97316, #EA580C);
+          border-color: #FB923C;
+          box-shadow: 0 12px 28px rgba(249, 115, 22, 0.2);
+        }
 
-          border-color: rgba(
-            56,
-            189,
-            248,
-            0.42
-          );
-
-          box-shadow:
-            0 18px 40px rgba(0, 0, 0, 0.22);
+        .subject-card:hover .subject-card-name,
+        .subject-card:hover .subject-card-meta,
+        .subject-card:hover .subject-card-footer,
+        .subject-card:hover .subject-card-footer i {
+          color: #FFFFFF;
         }
 
         .subject-card-active {
-          border-color: rgba(
-            56,
-            189,
-            248,
-            0.65
-          );
-
-          box-shadow:
-            0 0 0 1px rgba(
-              56,
-              189,
-              248,
-              0.14
-            ),
-            0 18px 40px rgba(
-              56,
-              189,
-              248,
-              0.08
-            );
+          border-color: #14B8A6;
+          box-shadow: 0 0 0 1px rgba(20, 184, 166, 0.15);
         }
 
         .subject-card-top {
           display: flex;
           align-items: flex-start;
           justify-content: space-between;
-
           margin-bottom: 23px;
         }
 
         .subject-folder {
           width: 50px;
           height: 50px;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
-          border-radius: 15px;
-
+          border-radius: 14px;
           font-size: 23px;
         }
 
-        .all-folder {
-          background: rgba(56, 189, 248, 0.12);
-          color: #38bdf8;
-        }
-
-        .folder-0 {
-          background: rgba(99, 102, 241, 0.13);
-          color: #818cf8;
+        .all-folder,
+        .folder-0,
+        .folder-1,
+        .folder-2,
+        .folder-3,
+        .folder-4 {
+          background: rgba(20, 184, 166, 0.13);
+          color: #5EEAD4;
         }
 
         .folder-1 {
-          background: rgba(168, 85, 247, 0.13);
-          color: #c084fc;
+          background: rgba(249, 115, 22, 0.13);
+          color: #FB923C;
         }
 
         .folder-2 {
-          background: rgba(20, 184, 166, 0.13);
-          color: #2dd4bf;
+          background: rgba(94, 234, 212, 0.13);
+          color: #5EEAD4;
         }
 
         .folder-3 {
-          background: rgba(245, 158, 11, 0.13);
-          color: #fbbf24;
+          background: rgba(251, 146, 60, 0.13);
+          color: #FDBA74;
         }
 
         .folder-4 {
-          background: rgba(236, 72, 153, 0.13);
-          color: #f472b6;
+          background: rgba(20, 184, 166, 0.13);
+          color: #2DD4BF;
         }
 
         .subject-selected {
           font-size: 10px;
           font-weight: 600;
-
-          color: #38bdf8;
-
-          background: rgba(
-            56,
-            189,
-            248,
-            0.09
-          );
-
-          border: 1px solid rgba(
-            56,
-            189,
-            248,
-            0.2
-          );
-
+          color: #5EEAD4;
+          background: rgba(20, 184, 166, 0.1);
+          border: 1px solid rgba(94, 234, 212, 0.25);
           padding: 5px 8px;
           border-radius: 20px;
         }
 
         .subject-card-name {
+          color: #F8FAFC;
           font-size: 16px;
           font-weight: 650;
-
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
 
         .subject-card-meta {
-          color: #718096;
+          color: #94A3B8;
           font-size: 12px;
           margin-top: 5px;
         }
 
         .subject-card-footer {
           position: absolute;
-
           left: 19px;
           right: 19px;
           bottom: 17px;
-
           display: flex;
           align-items: center;
           justify-content: space-between;
-
-          color: #64748b;
+          color: #94A3B8;
           font-size: 11px;
         }
 
         .subject-card-footer i {
-          color: #38bdf8;
+          color: #5EEAD4;
+        }
+
+        .subject-card:hover .subject-folder {
+          background: rgba(255, 255, 255, 0.2);
+          color: #FFFFFF;
+        }
+
+        .subject-card:hover .subject-selected {
+          color: #FFFFFF;
+          border-color: rgba(255, 255, 255, 0.4);
+          background: rgba(255, 255, 255, 0.15);
         }
 
         /* DOCUMENTS */
@@ -1693,73 +1439,55 @@ export default function Library() {
         .documents-count {
           min-width: 25px;
           height: 22px;
-
           display: inline-flex;
           align-items: center;
           justify-content: center;
-
           padding: 0 7px;
-
           border-radius: 20px;
-
-          background: rgba(
-            56,
-            189,
-            248,
-            0.1
-          );
-
-          color: #38bdf8;
-
+          background: rgba(20, 184, 166, 0.12);
+          color: #5EEAD4;
           font-size: 11px;
           font-weight: 600;
         }
 
         .library-sort-btn {
-          border: 1px solid #293548 !important;
-          background: #121a2a !important;
-          color: #a9b5c7 !important;
-
+          border: 1px solid #334155 !important;
+          background: #1E293B !important;
+          color: #CBD5E1 !important;
           border-radius: 10px !important;
-
           font-size: 12px !important;
         }
 
+        .library-sort-btn:hover {
+          border-color: #14B8A6 !important;
+          color: #5EEAD4 !important;
+        }
+
         .library-dropdown {
-          background: #121a2a !important;
-          border: 1px solid #293548 !important;
+          background: #1E293B !important;
+          border: 1px solid #334155 !important;
           border-radius: 12px !important;
         }
 
         .library-dropdown .dropdown-item {
-          color: #cbd5e1;
+          color: #CBD5E1;
           font-size: 13px;
           padding: 9px 13px;
         }
 
         .library-dropdown .dropdown-item:hover {
-          background: #1e293b;
+          background: #102A35;
+          color: #5EEAD4;
         }
 
         .library-dropdown .dropdown-item.active {
-          background: rgba(
-            56,
-            189,
-            248,
-            0.1
-          );
-          color: #38bdf8;
+          background: rgba(20, 184, 166, 0.14);
+          color: #5EEAD4;
         }
 
         .document-grid {
           display: grid;
-
-          grid-template-columns:
-            repeat(
-              auto-fill,
-              minmax(230px, 1fr)
-            );
-
+          grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
           gap: 17px;
         }
 
@@ -1769,94 +1497,52 @@ export default function Library() {
 
         .document-wrapper .card {
           height: 190px !important;
-
-          background:
-            linear-gradient(
-              145deg,
-              #121a2a,
-              #0f1726
-            ) !important;
-
-          border: 1px solid
-            rgba(
-              148,
-              163,
-              184,
-              0.11
-            ) !important;
-
-          border-radius: 18px !important;
-
-          transition:
-            transform 0.2s ease,
-            border-color 0.2s ease,
-            box-shadow 0.2s ease;
+          background: linear-gradient(145deg, #1E293B, #102A35) !important;
+          border: 1px solid rgba(94, 234, 212, 0.15) !important;
+          border-radius: 17px !important;
+          transition: all 0.25s ease;
         }
 
         .document-wrapper .card:hover {
-          transform: translateY(-3px);
-
-          border-color: rgba(
-            56,
-            189,
-            248,
-            0.3
-          ) !important;
-
-          box-shadow:
-            0 16px 35px
-            rgba(0, 0, 0, 0.2);
+          transform: translateY(-4px);
+          border-color: #14B8A6 !important;
+          box-shadow: 0 12px 28px rgba(20, 184, 166, 0.12);
         }
 
         .document-extra-info {
           display: flex;
           align-items: center;
           justify-content: space-between;
-
           gap: 8px;
-
           padding: 9px 4px 0;
-
           font-size: 11px;
         }
 
         .document-subject {
-          color: #7dd3fc;
-
+          color: #5EEAD4;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
-
           max-width: 70%;
         }
 
         .document-date {
-          color: #64748b;
+          color: #94A3B8;
           white-space: nowrap;
         }
 
-        /* EMPTY */
+        /* EMPTY STATES */
 
         .library-empty {
           min-height: 280px;
-
           display: flex;
           flex-direction: column;
           align-items: center;
           justify-content: center;
-
           text-align: center;
-
-          background: rgba(
-            15,
-            23,
-            42,
-            0.5
-          );
-
-          border: 1px dashed #293548;
-          border-radius: 20px;
-
+          background: #1E293B;
+          border: 1px dashed #475569;
+          border-radius: 18px;
           padding: 35px;
         }
 
@@ -1867,388 +1553,281 @@ export default function Library() {
         .library-empty-icon {
           width: 62px;
           height: 62px;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
-          border-radius: 18px;
-
-          background: rgba(
-            56,
-            189,
-            248,
-            0.08
-          );
-
-          color: #38bdf8;
-
+          border-radius: 17px;
+          background: rgba(20, 184, 166, 0.12);
+          color: #5EEAD4;
           font-size: 25px;
-
           margin-bottom: 15px;
         }
 
         .library-empty h4 {
+          color: #F8FAFC;
           font-size: 17px;
           margin-bottom: 6px;
         }
 
         .library-empty p {
-          color: #718096;
+          color: #94A3B8;
           font-size: 13px;
           margin-bottom: 18px;
         }
 
         .library-primary-btn {
-          border: 0 !important;
-          border-radius: 10px !important;
-
-          background: linear-gradient(
-            135deg,
-            #38bdf8,
-            #6366f1
-          ) !important;
-
+          padding: 10px 17px !important;
           font-size: 13px !important;
-          font-weight: 600 !important;
         }
 
         /* LOADING */
 
         .library-loading {
           min-height: 180px;
-
           display: flex;
           align-items: center;
           justify-content: center;
           gap: 12px;
-
-          color: #718096;
+          color: #94A3B8;
           font-size: 13px;
         }
 
         .library-loading .spinner-border {
           width: 22px;
           height: 22px;
-
-          color: #38bdf8;
+          color: #14B8A6;
         }
 
         /* FLOATING BUTTON */
 
         .library-floating-upload {
           position: fixed;
-
           right: 30px;
           bottom: 30px;
-
           width: 58px;
           height: 58px;
-
           border: 0;
-          border-radius: 18px;
-
-          background: linear-gradient(
-            135deg,
-            #38bdf8,
-            #6366f1
-          );
-
-          color: white;
-
+          border-radius: 17px;
+          background: #14B8A6;
+          color: #0F172A;
           font-size: 20px;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
-          box-shadow:
-            0 14px 35px
-            rgba(0, 0, 0, 0.35);
-
+          box-shadow: 0 10px 28px rgba(20, 184, 166, 0.25);
           z-index: 1050;
-
-          transition:
-            transform 0.2s ease;
+          transition: all 0.25s ease;
         }
 
         .library-floating-upload:hover {
+          background: #F97316;
+          color: #FFFFFF;
           transform: translateY(-4px);
         }
 
-        /* UPLOAD MODAL */
+        /* MODALS */
 
         .library-upload-modal,
         .library-delete-modal {
-          background: #101827 !important;
-
-          color: #e5e7eb;
-
-          border: 1px solid #263247 !important;
-          border-radius: 20px !important;
+          background: #0F172A !important;
+          color: #F8FAFC;
+          border: 1px solid #334155 !important;
+          border-radius: 19px !important;
         }
 
         .library-upload-modal .modal-title,
         .library-delete-modal .modal-title {
+          color: #F8FAFC;
           font-size: 19px;
           font-weight: 700;
         }
 
         .upload-modal-subtitle {
-          color: #718096;
+          color: #94A3B8;
           font-size: 12px;
           margin-top: 4px;
         }
 
         .library-upload-modal .form-label {
-          color: #dbe4f0;
+          color: #CBD5E1;
           font-size: 13px;
           font-weight: 600;
         }
 
         .library-upload-modal .form-control {
           height: 45px;
-
-          background: #0c1422 !important;
-
-          border: 1px solid #293548 !important;
-
-          color: #e5e7eb !important;
-
-          border-radius: 11px;
+          background: #1E293B !important;
+          border: 1px solid #334155 !important;
+          color: #F8FAFC !important;
+          border-radius: 10px;
           box-shadow: none !important;
         }
 
+        .library-upload-modal .form-control:focus {
+          border-color: #14B8A6 !important;
+          box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.12) !important;
+        }
+
         .library-upload-modal .form-control::placeholder {
-          color: #536174;
+          color: #94A3B8;
         }
 
         .library-upload-modal .form-text {
-          color: #64748b;
+          color: #94A3B8;
           font-size: 11px;
         }
 
         .upload-drop-zone {
           min-height: 190px;
-
           display: flex;
           flex-direction: column;
           align-items: center;
           justify-content: center;
-
           text-align: center;
-
           padding: 25px;
-
-          background: #0c1422;
-
-          border: 1px dashed #334155;
+          background: #1E293B;
+          border: 1px dashed #475569;
           border-radius: 15px;
-
           cursor: pointer;
-
-          transition:
-            border-color 0.2s ease,
-            background 0.2s ease;
+          transition: all 0.2s ease;
         }
 
         .upload-drop-zone:hover,
         .upload-drop-zone-selected {
-          border-color: #38bdf8;
-          background: rgba(
-            56,
-            189,
-            248,
-            0.04
-          );
+          border-color: #14B8A6;
+          background: #102A35;
         }
 
         .upload-cloud-icon {
           width: 53px;
           height: 53px;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
           border-radius: 15px;
-
-          background: rgba(
-            56,
-            189,
-            248,
-            0.1
-          );
-
-          color: #38bdf8;
-
+          background: rgba(20, 184, 166, 0.13);
+          color: #5EEAD4;
           font-size: 25px;
-
           margin-bottom: 12px;
         }
 
         .upload-drop-title {
+          color: #F8FAFC;
           font-size: 14px;
           font-weight: 650;
         }
 
         .upload-drop-text {
-          color: #718096;
+          color: #94A3B8;
           font-size: 12px;
           margin-top: 4px;
         }
 
         .upload-drop-format {
-          color: #475569;
+          color: #64748B;
           font-size: 10px;
           margin-top: 8px;
         }
 
         .upload-selected-icon {
-          color: #f87171;
+          color: #F97316;
           font-size: 40px;
           margin-bottom: 7px;
         }
 
         .upload-selected-name {
           max-width: 90%;
-
+          color: #F8FAFC;
           font-size: 13px;
           font-weight: 600;
-
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
 
         .upload-selected-size {
-          color: #64748b;
+          color: #94A3B8;
           font-size: 11px;
           margin-top: 3px;
         }
 
         .upload-change-btn {
           margin-top: 10px;
-
           background: transparent;
           border: 0;
-
-          color: #38bdf8;
-
+          color: #5EEAD4;
           font-size: 11px;
           font-weight: 600;
-
           cursor: pointer;
+        }
+
+        .upload-change-btn:hover {
+          color: #F97316;
         }
 
         .upload-alert {
           display: flex;
           align-items: center;
           gap: 9px;
-
           padding: 11px 13px;
-
           border-radius: 10px;
-
           font-size: 12px;
-
           margin-bottom: 17px;
         }
 
         .upload-alert-error {
-          color: #fca5a5;
-          background: rgba(
-            239,
-            68,
-            68,
-            0.08
-          );
-
-          border: 1px solid rgba(
-            239,
-            68,
-            68,
-            0.16
-          );
+          color: #FCA5A5;
+          background: rgba(239, 68, 68, 0.08);
+          border: 1px solid rgba(239, 68, 68, 0.2);
         }
 
         .upload-alert-success {
-          color: #86efac;
-          background: rgba(
-            34,
-            197,
-            94,
-            0.08
-          );
-
-          border: 1px solid rgba(
-            34,
-            197,
-            94,
-            0.16
-          );
+          color: #5EEAD4;
+          background: rgba(20, 184, 166, 0.08);
+          border: 1px solid rgba(20, 184, 166, 0.2);
         }
 
         .upload-cancel-btn {
-          border: 1px solid #293548 !important;
-
-          background: #111a2a !important;
-
-          color: #94a3b8 !important;
-
+          border: 1px solid #334155 !important;
+          background: #1E293B !important;
+          color: #CBD5E1 !important;
           border-radius: 10px !important;
-
           font-size: 12px !important;
+        }
+
+        .upload-cancel-btn:hover {
+          border-color: #F97316 !important;
+          color: #FDBA74 !important;
         }
 
         .upload-submit-btn {
-          border: 0 !important;
-
-          background: linear-gradient(
-            135deg,
-            #38bdf8,
-            #6366f1
-          ) !important;
-
-          border-radius: 10px !important;
-
+          padding: 9px 16px !important;
           font-size: 12px !important;
-          font-weight: 600 !important;
         }
 
-        /* DELETE */
+        /* DELETE MODAL */
 
         .delete-warning-icon {
           width: 55px;
           height: 55px;
-
           display: flex;
           align-items: center;
           justify-content: center;
-
-          border-radius: 16px;
-
-          background: rgba(
-            239,
-            68,
-            68,
-            0.1
-          );
-
-          color: #f87171;
-
+          border-radius: 15px;
+          background: rgba(249, 115, 22, 0.12);
+          color: #F97316;
           font-size: 22px;
-
           margin-bottom: 15px;
         }
 
         .library-delete-modal h5 {
+          color: #F8FAFC;
           font-size: 17px;
           margin-bottom: 6px;
         }
 
         .library-delete-modal p {
-          color: #718096;
+          color: #94A3B8;
           font-size: 12px;
         }
 
@@ -2256,57 +1835,53 @@ export default function Library() {
           display: flex;
           align-items: center;
           gap: 12px;
-
           padding: 12px;
-
-          background: #0c1422;
-
-          border: 1px solid #293548;
-
+          background: #1E293B;
+          border: 1px solid #334155;
           border-radius: 11px;
-
           margin: 15px 0;
         }
 
         .delete-document-info > i {
-          color: #f87171;
+          color: #F97316;
           font-size: 24px;
         }
 
         .delete-document-info div {
           min-width: 0;
+          color: #F8FAFC;
           font-size: 12px;
-
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
 
         .delete-document-info small {
-          color: #64748b;
+          color: #94A3B8;
           font-size: 10px;
         }
 
         .delete-note {
-          color: #64748b;
+          color: #94A3B8;
           font-size: 11px;
         }
 
         .delete-confirm-btn {
           border: 0 !important;
-
-          background: #ef4444 !important;
-
+          background: #F97316 !important;
+          color: #FFFFFF !important;
           border-radius: 10px !important;
-
           font-size: 12px !important;
           font-weight: 600 !important;
+        }
+
+        .delete-confirm-btn:hover {
+          background: #EA580C !important;
         }
 
         /* RESPONSIVE */
 
         @media (max-width: 900px) {
-
           .library-header-inner {
             grid-template-columns: 1fr auto;
             gap: 15px;
@@ -2328,17 +1903,12 @@ export default function Library() {
           }
 
           .library-main {
-            width: min(
-              calc(100% - 32px),
-              1500px
-            );
+            width: calc(100% - 32px);
             padding-top: 25px;
           }
-
         }
 
         @media (max-width: 600px) {
-
           .library-header-inner {
             padding: 11px 15px;
           }
@@ -2371,11 +1941,17 @@ export default function Library() {
           }
 
           .subject-grid {
-            grid-template-columns:
-              repeat(
-                2,
-                minmax(0, 1fr)
-              );
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+
+          .subject-card {
+            padding: 14px;
+            min-height: 180px;
+          }
+
+          .subject-card-footer {
+            left: 14px;
+            right: 14px;
           }
 
           .document-grid {
@@ -2386,10 +1962,18 @@ export default function Library() {
             right: 20px;
             bottom: 20px;
           }
+        }
 
+        @media (prefers-reduced-motion: reduce) {
+          .library-page *,
+          .library-page *::before,
+          .library-page *::after {
+            transition: none !important;
+            animation-duration: 0.01ms !important;
+          }
         }
 
       `}</style>
     </>
-  )
+  );
 }

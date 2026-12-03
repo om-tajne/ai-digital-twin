@@ -4,35 +4,73 @@
 }
 
 .services-section h2 {
-  color: #ffffff;
+  color: #F8FAFC;
 }
 
 .services-section .text-muted {
-  color: #a0a0a0 !important;
+  color: #94A3B8 !important;
 }
 
+/* Service Cards */
 .service-card {
-  background: linear-gradient(145deg, #16213e, #0f3460);
+  background: linear-gradient(145deg, #1E293B, #102A35);
   border-radius: 15px;
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
-  transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
-  border: 1px solid #1e3a5f;
+  border: 1px solid rgba(94, 234, 212, 0.2);
+  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+  transition: all 0.3s ease;
 }
 
 .service-card:hover {
+  background: linear-gradient(145deg, #F97316, #EA580C);
   transform: translateY(-8px);
-  box-shadow: 0 10px 30px rgba(15, 52, 96, 0.6);
-  border-color: #3a6ea5;
+  border-color: #FB923C;
+  box-shadow: 0 10px 30px rgba(249, 115, 22, 0.3);
 }
 
+/* Card Text */
 .service-card h5 {
-  color: #ffffff;
+  color: #F8FAFC;
+  font-weight: 600;
+}
+
+.service-card p {
+  color: #CBD5E1;
 }
 
 .service-card .text-muted {
-  color: #b8c4d9 !important;
+  color: #94A3B8 !important;
 }
 
+/* Hover Text */
+.service-card:hover h5,
+.service-card:hover p,
+.service-card:hover .text-muted {
+  color: #FFFFFF !important;
+}
+
+/* Service Icons */
 .service-icon {
   font-size: 2.5rem;
+  color: #5EEAD4;
+  transition: all 0.3s ease;
+}
+
+.service-card:hover .service-icon {
+  color: #FFFFFF;
+  transform: scale(1.1);
+}
+
+/* Responsive */
+@media (max-width: 768px) {
+  .service-card {
+    margin-bottom: 15px;
+  }
+}
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  .service-card,
+  .service-icon {
+    transition: none;
+  }
 }

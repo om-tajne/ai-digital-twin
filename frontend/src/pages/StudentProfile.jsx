@@ -1,5 +1,5 @@
 
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useState, useEffect, useContext, useMemo, useCallback } from "react";
 import {
   Alert,
   Badge,
@@ -11,7 +11,7 @@ import {
 } from "react-bootstrap";
 import { AuthContext } from "../context/AuthContext";
 
-const API_URL = "http://localhost:8000";
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 export default function StudentProfile() {
   const { user } = useContext(AuthContext);
@@ -22,8 +22,10 @@ export default function StudentProfile() {
 
   const studentId = user?.student_id || user?.id;
 
-  const fetchMastery = async () => {
+  const fetchMastery = useCallback(async () => {
     if (!studentId) {
+      setMastery([]);
+      setError("Student ID not found. Please login again.");
       setLoading(false);
       return;
     }
@@ -37,9 +39,7 @@ export default function StudentProfile() {
       );
 
       if (!response.ok) {
-        throw new Error(
-          `Failed to fetch mastery data: ${response.status}`
-        );
+        throw new Error(`Failed to fetch mastery data: ${response.status}`);
       }
 
       const data = await response.json();
@@ -55,33 +55,29 @@ export default function StudentProfile() {
       setMastery(masteryData);
     } catch (err) {
       console.error("Failed to fetch mastery:", err);
-      setError("Unable to load mastery data.");
+      setError("Unable to load mastery data. Please try again.");
       setMastery([]);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchMastery();
   }, [studentId]);
 
   useEffect(() => {
-    const handleFocus = () => {
-      fetchMastery();
-    };
+    fetchMastery();
+  }, [fetchMastery]);
+
+  useEffect(() => {
+    const handleFocus = () => fetchMastery();
 
     window.addEventListener("focus", handleFocus);
 
     return () => {
       window.removeEventListener("focus", handleFocus);
     };
-  }, [studentId]);
+  }, [fetchMastery]);
 
   const subjectSummary = useMemo(() => {
-    const grouped = {};
-
-    mastery.forEach((item) => {
+    return mastery.reduce((grouped, item) => {
       const subject = item.subject || "General";
 
       if (!grouped[subject]) {
@@ -89,40 +85,40 @@ export default function StudentProfile() {
       }
 
       grouped[subject].push(item);
-    });
-
-    return grouped;
+      return grouped;
+    }, {});
   }, [mastery]);
 
   const getPercentage = (item) => {
+    let value = 0;
+
     if (item.mastery_percentage !== undefined) {
-      return Number(item.mastery_percentage);
-    }
-
-    if (item.percentage !== undefined) {
-      return Number(item.percentage);
-    }
-
-    if (item.mastery_score !== undefined) {
-      return Number(item.mastery_score) * 100;
-    }
-
-    if (item.score !== undefined) {
-      return Number(item.score) * 100;
-    }
-
-    if (
+      value = Number(item.mastery_percentage);
+    } else if (item.percentage !== undefined) {
+      value = Number(item.percentage);
+    } else if (item.mastery_score !== undefined) {
+      value = Number(item.mastery_score) * 100;
+    } else if (item.score !== undefined) {
+      value = Number(item.score) * 100;
+    } else if (
       item.correct_answers !== undefined &&
-      item.total_questions
+      Number(item.total_questions) > 0
     ) {
-      return (
+      value =
         (Number(item.correct_answers) /
           Number(item.total_questions)) *
-        100
-      );
+        100;
     }
 
-    return 0;
+    return Number.isFinite(value)
+      ? Math.min(100, Math.max(0, value))
+      : 0;
+  };
+
+  const getMasteryColor = (percentage) => {
+    if (percentage >= 80) return "#14B8A6";
+    if (percentage >= 50) return "#F97316";
+    return "#F87171";
   };
 
   const getProgressVariant = (percentage) => {
@@ -133,322 +129,615 @@ export default function StudentProfile() {
 
   if (loading) {
     return (
-      <div
-        className="min-vh-100 d-flex justify-content-center align-items-center"
-        style={{
-          background: "#0F172A",
-          color: "#ffffff",
-        }}
-      >
-        <div className="text-center">
-          <Spinner animation="border" />
+      <div className="sp-page sp-loading">
+        <style>{STYLES}</style>
 
-          <div
-            className="mt-3"
-            style={{
-              color: "#b8c4d9",
-            }}
-          >
+        <div className="text-center">
+          <Spinner animation="border" className="sp-spinner" />
+          <p className="mt-3 mb-0 sp-muted">
             Loading mastery profile...
-          </div>
+          </p>
         </div>
       </div>
     );
   }
 
   return (
-    <div
-      className="min-vh-100"
-      style={{
-        background: "#0F172A",
-        color: "#ffffff",
-        padding: "32px",
-      }}
-    >
-      <div
-        className="mx-auto"
-        style={{
-          maxWidth: "1200px",
-        }}
-      >
-        {/* ================= HEADER ================= */}
+    <div className="sp-page">
+      <style>{STYLES}</style>
 
-        <div
-          className="mb-4 p-4"
-          style={{
-            background:
-              "linear-gradient(145deg, #16213e, #0f3460)",
-            border: "1px solid #1e3a5f",
-            borderRadius: "20px",
-            boxShadow:
-              "0 4px 15px rgba(0, 0, 0, 0.25)",
-          }}
-        >
-          <div
-            className="text-uppercase small mb-2"
-            style={{
-              letterSpacing: "0.15em",
-              color: "#b8c4d9",
-            }}
-          >
-            Student Profile
+      <div className="sp-container">
+
+        {/* HEADER */}
+
+        <div className="sp-header mb-4">
+          <div className="sp-eyebrow">
+            <i className="bi bi-person-badge me-2" />
+            STUDENT PROFILE
           </div>
 
-          <h1
-            className="fw-semibold mb-2"
-            style={{
-              color: "#ffffff",
-            }}
-          >
-            {user?.full_name ||
-              user?.name ||
-              "Student"}
-          </h1>
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-3">
+            <div>
+              <h1 className="sp-heading">
+                {user?.full_name || user?.name || "Student"}
+              </h1>
 
-          <div
-            style={{
-              color: "#b8c4d9",
-            }}
-          >
-            Topic-wise learning mastery
+              <p className="sp-subtitle mb-0">
+                Track your topic-wise learning mastery and academic progress.
+              </p>
+            </div>
+
+            <div className="sp-header-icon">
+              <i className="bi bi-mortarboard-fill" />
+            </div>
           </div>
+
+          <div className="sp-header-line" />
         </div>
 
-        {/* ================= ERROR ================= */}
+        {/* ERROR */}
 
         {error && (
-          <Alert variant="danger">
-            {error}
+          <Alert className="sp-error mb-4">
+            <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
+              <span>
+                <i className="bi bi-exclamation-circle me-2" />
+                {error}
+              </span>
 
-            <div className="mt-2">
               <button
                 type="button"
-                className="btn btn-sm btn-outline-light"
+                className="sp-retry-btn"
                 onClick={fetchMastery}
               >
+                <i className="bi bi-arrow-clockwise me-1" />
                 Retry
               </button>
             </div>
           </Alert>
         )}
 
-        {/* ================= EMPTY STATE ================= */}
+        {/* EMPTY STATE */}
 
         {!error && mastery.length === 0 && (
-          <Card
-            className="border-0 p-4 text-center"
-            style={{
-              background:
-                "linear-gradient(145deg, #16213e, #0f3460)",
-              border: "1px solid #1e3a5f",
-              color: "#b8c4d9",
-              borderRadius: "18px",
-            }}
-          >
-            <div
-              style={{
-                fontSize: "18px",
-                color: "#ffffff",
-              }}
-            >
-              No mastery data available yet.
+          <Card className="sp-empty-card">
+            <div className="sp-empty-icon">
+              <i className="bi bi-journal-bookmark" />
             </div>
 
-            <div
-              className="mt-2"
-              style={{
-                color: "#b8c4d9",
-              }}
+            <h4>No Mastery Data Yet</h4>
+
+            <p>
+              Complete a practice test to generate your topic-wise mastery scores.
+            </p>
+
+            <button
+              className="sp-retry-btn mx-auto"
+              onClick={fetchMastery}
             >
-              Complete a test to generate your
-              mastery scores.
-            </div>
+              <i className="bi bi-arrow-clockwise me-2" />
+              Refresh Profile
+            </button>
           </Card>
         )}
 
-        {/* ================= SUBJECT SECTIONS ================= */}
+        {/* SUBJECT SECTIONS */}
 
-        {Object.entries(subjectSummary).map(
-          ([subject, topics]) => (
-            <div
-              key={subject}
-              className="mb-5"
-            >
-              {/* Subject heading */}
+        {!error &&
+          Object.entries(subjectSummary).map(([subject, topics]) => (
+            <section key={subject} className="sp-subject-section">
 
-              <div className="d-flex align-items-center justify-content-between mb-3">
-                <h3
-                  className="mb-0"
-                  style={{
-                    color: "#ffffff",
-                  }}
-                >
-                  {subject}
-                </h3>
+              <div className="sp-subject-heading">
+                <div>
+                  <div className="sp-section-label">
+                    SUBJECT OVERVIEW
+                  </div>
 
-                <Badge
-                  className="rounded-pill px-3 py-2"
-                  style={{
-                    background: "#16213e",
-                    border: "1px solid #1e3a5f",
-                    color: "#ffffff",
-                  }}
-                >
-                  {topics.length} topic
-                  {topics.length !== 1
-                    ? "s"
-                    : ""}
+                  <h3>{subject}</h3>
+                </div>
+
+                <Badge className="sp-topic-count">
+                  <i className="bi bi-journal-text me-2" />
+                  {topics.length} {topics.length === 1 ? "Topic" : "Topics"}
                 </Badge>
               </div>
 
-              {/* Topics */}
-
               <Row className="g-3">
-                {topics.map((item) => {
-                  const percentage = Math.min(
-                    100,
-                    Math.max(
-                      0,
-                      getPercentage(item)
-                    )
-                  );
+                {topics.map((item, index) => {
+                  const percentage = getPercentage(item);
+                  const masteryColor = getMasteryColor(percentage);
 
                   return (
                     <Col
-                      key={`${item.subject}-${item.topic}`}
+                      key={`${item.subject || subject}-${item.topic || index}-${index}`}
+                      xs={12}
                       md={6}
                       xl={4}
                     >
-                      <Card
-                        className="h-100 border-0 p-4 mastery-topic-card"
-                        style={{
-                          background:
-                            "linear-gradient(145deg, #16213e, #0f3460)",
-                          border:
-                            "1px solid #1e3a5f",
-                          borderRadius: "18px",
-                          transition:
-                            "transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease",
-                        }}
-                      >
-                        {/* Topic + Percentage */}
+                      <Card className="sp-topic-card h-100">
 
-                        <div className="d-flex justify-content-between align-items-start mb-3">
+                        {/* TOPIC HEADER */}
+
+                        <div className="d-flex justify-content-between align-items-start gap-2 mb-4">
                           <div>
-                            <div
-                              className="small text-uppercase mb-1"
-                              style={{
-                                color: "#b8c4d9",
-                                letterSpacing:
-                                  "0.1em",
-                              }}
-                            >
-                              Topic
+                            <div className="sp-topic-label">
+                              TOPIC {String(index + 1).padStart(2, "0")}
                             </div>
 
-                            <h5
-                              className="mb-0"
-                              style={{
-                                color: "#ffffff",
-                              }}
-                            >
-                              {item.topic ||
-                                "General"}
+                            <h5 className="sp-topic-title">
+                              {item.topic || "General"}
                             </h5>
                           </div>
 
                           <div
-                            className="fw-semibold"
-                            style={{
-                              color:
-                                percentage >= 80
-                                  ? "#4ade80"
-                                  : percentage >= 50
-                                  ? "#facc15"
-                                  : "#f87171",
-                              fontSize: "22px",
-                            }}
+                            className="sp-percentage"
+                            style={{ color: masteryColor }}
                           >
-                            {percentage.toFixed(2)}
-                            %
+                            {percentage.toFixed(1)}%
                           </div>
                         </div>
 
-                        {/* Progress */}
+                        {/* PROGRESS */}
+
+                        <div className="sp-progress-heading">
+                          <span>Mastery Level</span>
+                          <span>{percentage.toFixed(1)} / 100</span>
+                        </div>
 
                         <ProgressBar
                           now={percentage}
-                          variant={getProgressVariant(
-                            percentage
-                          )}
-                          style={{
-                            height: "10px",
-                            background:
-                              "#0F172A",
-                            borderRadius: "10px",
-                          }}
+                          variant={getProgressVariant(percentage)}
+                          className="sp-progress"
                         />
 
-                        {/* Correct / Total */}
+                        {/* STATUS */}
 
-                        <div
-                          className="mt-3 d-flex justify-content-between"
-                          style={{
-                            color: "#b8c4d9",
-                            fontSize: "13px",
-                          }}
-                        >
-                          <span>
-                            Correct:{" "}
-                            {item.correct_answers}
+                        <div className="sp-status-row">
+                          <span className="sp-status-label">
+                            <i
+                              className="bi bi-circle-fill me-2"
+                              style={{ color: masteryColor, fontSize: "8px" }}
+                            />
+                            {percentage >= 80
+                              ? "Strong Mastery"
+                              : percentage >= 50
+                              ? "Developing"
+                              : "Needs Practice"}
                           </span>
 
-                          <span>
-                            Total:{" "}
-                            {item.total_questions}
+                          <span className="sp-status-value">
+                            {percentage >= 80
+                              ? "Excellent"
+                              : percentage >= 50
+                              ? "Improving"
+                              : "Focus"}
                           </span>
                         </div>
 
-                        {/* BKT score */}
+                        {/* CORRECT / TOTAL */}
 
-                        {item.mastery_score !==
-                          undefined && (
-                          <div
-                            className="mt-2"
-                            style={{
-                              color: "#8fa6c2",
-                              fontSize: "12px",
-                            }}
-                          >
-                            BKT Score:{" "}
-                            {Number(
-                              item.mastery_score
-                            ).toFixed(4)}
+                        <div className="sp-stats-box">
+                          <div className="sp-stat">
+                            <span className="sp-stat-label">
+                              Correct Answers
+                            </span>
+
+                            <strong className="sp-teal">
+                              {item.correct_answers ?? "—"}
+                            </strong>
+                          </div>
+
+                          <div className="sp-stat-divider" />
+
+                          <div className="sp-stat">
+                            <span className="sp-stat-label">
+                              Total Questions
+                            </span>
+
+                            <strong>
+                              {item.total_questions ?? "—"}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {/* BKT SCORE */}
+
+                        {item.mastery_score !== undefined && (
+                          <div className="sp-bkt">
+                            <span>
+                              <i className="bi bi-cpu me-2" />
+                              BKT Mastery Score
+                            </span>
+
+                            <strong>
+                              {Number(item.mastery_score).toFixed(4)}
+                            </strong>
                           </div>
                         )}
+
                       </Card>
                     </Col>
                   );
                 })}
               </Row>
-            </div>
-          )
-        )}
+            </section>
+          ))}
       </div>
-
-      {/* ================= CARD HOVER ================= */}
-
-      <style>
-        {`
-          .mastery-topic-card:hover {
-            transform: translateY(-6px);
-            box-shadow:
-              0 10px 30px rgba(15, 52, 96, 0.6);
-            border-color: #3a6ea5 !important;
-          }
-        `}
-      </style>
     </div>
   );
 }
 
+const STYLES = `
+.sp-page {
+  min-height: 100vh;
+  padding: 32px 20px;
+  background: #0F172A;
+  color: #F8FAFC;
+}
+
+.sp-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sp-container {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.sp-spinner {
+  color: #14B8A6;
+  width: 3rem;
+  height: 3rem;
+}
+
+.sp-muted {
+  color: #94A3B8;
+}
+
+/* HEADER */
+
+.sp-header {
+  position: relative;
+  overflow: hidden;
+  padding: 30px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, #1E293B, #102A35);
+  border: 1px solid rgba(94, 234, 212, 0.18);
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.2);
+}
+
+.sp-eyebrow {
+  color: #5EEAD4;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  margin-bottom: 14px;
+}
+
+.sp-heading {
+  color: #F8FAFC;
+  font-size: clamp(26px, 4vw, 36px);
+  font-weight: 750;
+  margin-bottom: 8px;
+}
+
+.sp-subtitle {
+  color: #94A3B8;
+  font-size: 15px;
+}
+
+.sp-header-icon {
+  width: 65px;
+  height: 65px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 18px;
+  color: #5EEAD4;
+  font-size: 30px;
+  background: rgba(20, 184, 166, 0.12);
+  border: 1px solid rgba(94, 234, 212, 0.25);
+}
+
+.sp-header-line {
+  width: 70px;
+  height: 4px;
+  margin-top: 22px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #14B8A6, #F97316);
+}
+
+/* SUBJECT */
+
+.sp-subject-section {
+  margin-bottom: 42px;
+}
+
+.sp-subject-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  margin-bottom: 18px;
+}
+
+.sp-section-label {
+  color: #5EEAD4;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.8px;
+  margin-bottom: 5px;
+}
+
+.sp-subject-heading h3 {
+  color: #F8FAFC;
+  font-size: 23px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.sp-topic-count {
+  padding: 9px 15px;
+  color: #5EEAD4;
+  background: rgba(20, 184, 166, 0.1);
+  border: 1px solid rgba(94, 234, 212, 0.25);
+  border-radius: 30px;
+  font-size: 12px;
+}
+
+/* TOPIC CARD */
+
+.sp-topic-card {
+  padding: 23px;
+  color: #F8FAFC;
+  background: linear-gradient(145deg, #1E293B, #102A35);
+  border: 1px solid rgba(94, 234, 212, 0.15);
+  border-radius: 17px;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.18);
+  transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.sp-topic-card:hover {
+  transform: translateY(-6px);
+  border-color: rgba(249, 115, 22, 0.65);
+  box-shadow: 0 12px 28px rgba(249, 115, 22, 0.12);
+}
+
+.sp-topic-label {
+  color: #94A3B8;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  margin-bottom: 7px;
+}
+
+.sp-topic-title {
+  color: #F8FAFC;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sp-percentage {
+  font-size: 23px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.sp-progress-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #94A3B8;
+  font-size: 12px;
+  margin-bottom: 9px;
+}
+
+.sp-progress {
+  height: 9px;
+  overflow: hidden;
+  border-radius: 20px;
+  background: #0F172A;
+}
+
+.sp-progress .progress-bar {
+  border-radius: 20px;
+}
+
+.sp-progress .bg-success {
+  background: #14B8A6 !important;
+}
+
+.sp-progress .bg-warning {
+  background: #F97316 !important;
+}
+
+.sp-progress .bg-danger {
+  background: #EF4444 !important;
+}
+
+/* STATUS */
+
+.sp-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 13px;
+  margin-bottom: 19px;
+}
+
+.sp-status-label {
+  color: #CBD5E1;
+  font-size: 12px;
+}
+
+.sp-status-value {
+  color: #5EEAD4;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* STATS */
+
+.sp-stats-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 10px;
+  padding: 14px 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 12px;
+}
+
+.sp-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+}
+
+.sp-stat-label {
+  color: #94A3B8;
+  font-size: 11px;
+}
+
+.sp-stat strong {
+  color: #F8FAFC;
+  font-size: 17px;
+}
+
+.sp-stat .sp-teal {
+  color: #5EEAD4;
+}
+
+.sp-stat-divider {
+  width: 1px;
+  height: 35px;
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.sp-bkt {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 15px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(148, 163, 184, 0.15);
+  color: #94A3B8;
+  font-size: 11px;
+}
+
+.sp-bkt strong {
+  color: #F97316;
+  font-size: 13px;
+}
+
+/* EMPTY STATE */
+
+.sp-empty-card {
+  padding: 45px 25px;
+  text-align: center;
+  color: #F8FAFC;
+  background: linear-gradient(145deg, #1E293B, #102A35);
+  border: 1px solid rgba(94, 234, 212, 0.18);
+  border-radius: 18px;
+}
+
+.sp-empty-icon {
+  color: #5EEAD4;
+  font-size: 42px;
+  margin-bottom: 15px;
+}
+
+.sp-empty-card h4 {
+  color: #F8FAFC;
+  font-weight: 700;
+}
+
+.sp-empty-card p {
+  color: #94A3B8;
+  margin: 10px 0 20px;
+}
+
+/* ERROR */
+
+.sp-error {
+  color: #FECACA;
+  background: rgba(127, 29, 29, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  border-radius: 12px;
+}
+
+.sp-retry-btn {
+  padding: 9px 17px;
+  color: #5EEAD4;
+  background: rgba(20, 184, 166, 0.1);
+  border: 1px solid #14B8A6;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.sp-retry-btn:hover {
+  color: #FFFFFF;
+  background: #F97316;
+  border-color: #F97316;
+}
+
+/* RESPONSIVE */
+
+@media (max-width: 768px) {
+  .sp-page {
+    padding: 20px 13px;
+  }
+
+  .sp-header {
+    padding: 22px;
+  }
+
+  .sp-header-icon {
+    width: 50px;
+    height: 50px;
+    font-size: 23px;
+  }
+
+  .sp-subject-heading h3 {
+    font-size: 19px;
+  }
+
+  .sp-topic-card {
+    padding: 19px;
+  }
+}
+
+@media (max-width: 480px) {
+  .sp-subject-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .sp-header {
+    padding: 19px;
+  }
+
+  .sp-percentage {
+    font-size: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-topic-card,
+  .sp-retry-btn {
+    transition: none;
+  }
+}
+`;

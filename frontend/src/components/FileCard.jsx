@@ -98,27 +98,43 @@ export default function FileCard({
             width: 100%;
             height: 190px;
             padding: 10px;
-            background: #121212;
-            border: 1px solid #252525 !important;
+            background: #0F172A;
+            border: 1px solid #263449 !important;
             border-radius: 18px;
             cursor: pointer;
+            color: #F8FAFC !important;
             transition:
               transform 0.2s ease,
               border-color 0.2s ease,
-              background-color 0.2s ease;
+              background-color 0.2s ease,
+              box-shadow 0.2s ease;
             overflow: visible;
           }
 
           .modern-file-card:hover {
-            transform: translateY(-2px);
-            border-color: #3a3a3a !important;
-            background: #141414;
+            transform: translateY(-3px);
+            border-color: #0F766E !important;
+            background: #162238;
+            box-shadow: 0 12px 28px rgba(2, 6, 23, 0.24);
           }
 
-          .modern-file-card:focus-visible {
-            outline: 2px solid #555;
-            outline-offset: 2px;
-          }
+          .modern-file-card:focus,
+.modern-file-card:focus-visible {
+  outline: none !important;
+  border: 2px solid #38BDF8 !important;
+  background: linear-gradient(145deg, #1E40AF, #172554) !important;
+  box-shadow:
+    0 0 0 3px rgba(56, 189, 248, 0.22),
+    0 12px 30px rgba(56, 189, 248, 0.18) !important;
+}
+
+.modern-file-card:focus .file-preview-wrapper {
+  border-color: #38BDF8;
+}
+
+.modern-file-card:focus .file-name-icon {
+  color: #38BDF8;
+}
 
           .file-preview-wrapper {
             position: relative;
@@ -126,8 +142,8 @@ export default function FileCard({
             height: 108px;
             overflow: hidden;
             border-radius: 14px;
-            background: #0e141a;
-            border: 1px solid #292929;
+            background: #132A35;
+            border: 1px solid #294653;
           }
 
           .file-preview {
@@ -146,18 +162,21 @@ export default function FileCard({
             align-items: center;
             justify-content: center;
             gap: 5px;
-            color: #8f98a3;
+            color: #A7C4C4;
+            background: linear-gradient(135deg, #132A35, #173D42);
           }
 
           .file-preview-placeholder i {
             font-size: 30px;
             line-height: 1;
+            color: #F97316;
           }
 
           .file-preview-placeholder span {
             font-size: 10px;
-            font-weight: 600;
-            letter-spacing: 0.7px;
+            font-weight: 700;
+            letter-spacing: 0.8px;
+            color: #C4D7D8;
           }
 
           .file-type-badge {
@@ -165,12 +184,12 @@ export default function FileCard({
             top: 8px;
             left: 8px;
             padding: 3px 7px;
-            border-radius: 5px;
-            background: #242424;
-            color: #c7c7c7;
+            border-radius: 6px;
+            background: #134E4A;
+            color: #E6FFFB;
             font-size: 9px;
             font-weight: 700;
-            letter-spacing: 0.3px;
+            letter-spacing: 0.4px;
           }
 
           .file-information {
@@ -196,7 +215,7 @@ export default function FileCard({
 
           .file-name-icon {
             flex-shrink: 0;
-            color: #8a94a6;
+            color: #5EEAD4;
             font-size: 12px;
           }
 
@@ -206,7 +225,7 @@ export default function FileCard({
             overflow: hidden;
             white-space: nowrap;
             text-overflow: ellipsis;
-            color: #f1f1f1;
+            color: #F8FAFC;
             font-size: 14px;
             font-weight: 600;
             line-height: 1.3;
@@ -227,14 +246,14 @@ export default function FileCard({
             overflow: hidden;
             white-space: nowrap;
             text-overflow: ellipsis;
-            color: #9ca3af;
+            color: #B6C4D6;
             font-size: 12px;
             line-height: 1.3;
           }
 
           .file-date {
             flex-shrink: 0;
-            color: #777;
+            color: #8292A8;
             font-size: 11px;
             line-height: 1.3;
           }
@@ -249,13 +268,13 @@ export default function FileCard({
             display: flex !important;
             align-items: center;
             justify-content: center;
-            width: 25px;
-            height: 25px;
-            color: #8f98a3 !important;
+            width: 28px;
+            height: 28px;
+            color: #A7B6C9 !important;
             text-decoration: none !important;
             padding: 0 !important;
             border: 0 !important;
-            border-radius: 6px !important;
+            border-radius: 8px !important;
             background: transparent !important;
             box-shadow: none !important;
             transition:
@@ -269,8 +288,8 @@ export default function FileCard({
 
           .file-menu-button:hover,
           .file-menu-button:focus {
-            color: #fff !important;
-            background: #242424 !important;
+            color: #FFFFFF !important;
+            background: #263B50 !important;
           }
 
           .file-menu-button i {
@@ -281,10 +300,10 @@ export default function FileCard({
           .file-card-dropdown {
             min-width: 155px;
             padding: 6px;
-            background: #1b1b1b !important;
-            border: 1px solid #303030 !important;
+            background: #172338 !important;
+            border: 1px solid #31445B !important;
             border-radius: 10px !important;
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35) !important;
+            box-shadow: 0 12px 30px rgba(2, 6, 23, 0.4) !important;
           }
 
           .file-card-dropdown .dropdown-item {
@@ -292,30 +311,55 @@ export default function FileCard({
             align-items: center;
             padding: 8px 10px;
             border-radius: 7px;
-            color: #ddd !important;
+            color: #E2E8F0 !important;
             font-size: 13px;
             transition: background-color 0.15s ease;
           }
 
           .file-card-dropdown .dropdown-item:hover,
           .file-card-dropdown .dropdown-item:focus {
-            background: #2a2a2a !important;
-            color: #fff !important;
+            background: #23434A !important;
+            color: #FFFFFF !important;
           }
 
           .file-card-dropdown .dropdown-divider {
-            border-color: #333 !important;
+            border-color: #31445B !important;
             margin: 5px 0;
           }
 
           .file-card-dropdown .file-delete-item {
-            color: #ff6b6b !important;
+            color: #FDA4AF !important;
           }
 
           .file-card-dropdown .file-delete-item:hover,
           .file-card-dropdown .file-delete-item:focus {
-            background: rgba(255, 75, 75, 0.1) !important;
-            color: #ff7b7b !important;
+            background: rgba(244, 63, 94, 0.12) !important;
+            color: #FECDD3 !important;
+          }
+
+          @media (max-width: 576px) {
+            .modern-file-card {
+              height: 184px;
+            }
+
+            .file-preview-wrapper {
+              height: 102px;
+            }
+
+            .file-name {
+              font-size: 13px;
+            }
+          }
+
+          @media (prefers-reduced-motion: reduce) {
+            .modern-file-card,
+            .file-menu-button {
+              transition: none;
+            }
+
+            .modern-file-card:hover {
+              transform: none;
+            }
           }
         `}
       </style>

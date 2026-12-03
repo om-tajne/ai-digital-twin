@@ -1,0 +1,53 @@
+
+/* Breadcrumb Container */
+.library-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin: 0;
+  background: #0F172A;
+  border: 1px solid rgba(94, 234, 212, 0.18);
+  border-radius: 10px;
+}
+
+/* Breadcrumb Links */
+.library-breadcrumb .breadcrumb-item a {
+  color: #5EEAD4 !important;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.2s ease;
+}
+
+.library-breadcrumb .breadcrumb-item a:hover {
+  color: #F97316 !important;
+  text-decoration: underline;
+}
+
+/* Active Breadcrumb */
+.library-breadcrumb .breadcrumb-item.active {
+  color: #F8FAFC !important;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Breadcrumb Divider */
+.library-breadcrumb .breadcrumb-item + .breadcrumb-item::before {
+  color: #64748B;
+  content: "›";
+  padding: 0 10px;
+  font-size: 18px;
+}
+
+/* Responsive */
+@media (max-width: 576px) {
+  .library-breadcrumb {
+    padding: 10px 12px;
+  }
+
+  .library-breadcrumb .breadcrumb-item a,
+  .library-breadcrumb .breadcrumb-item.active {
+    font-size: 12px;
+  }
+}
