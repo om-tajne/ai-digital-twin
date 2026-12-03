@@ -872,12 +872,108 @@ def _topic_norm(topic: Optional[str]) -> str:
     return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words)
 
 
+def _normalize_guidelines(guidelines: Optional[str]) -> str:
+    """Normalize custom session guidelines into a canonical whitespace-collapsed string."""
+    if not guidelines or not str(guidelines).strip():
+        return ""
+    return " ".join(str(guidelines).strip().split())
+
+
+def _guidelines_hash(guidelines: str) -> str:
+    normalized = _normalize_guidelines(guidelines)
+    return hashlib.md5(normalized.lower().encode("utf-8")).hexdigest()[:12]
+
+
+def _resolve_doc_student_scope(documents: List[Any], student_id: Optional[Any] = None) -> str:
+    if student_id:
+        return str(student_id)
+    for doc in documents or []:
+        doc_student = getattr(doc, "student_id", None)
+        if doc_student:
+            return str(doc_student)
+    return "anonymous"
+
+
+def build_doc_pool_key(pool_prefix: str, document_id: Any, student_id: Optional[Any] = None) -> str:
+    scope = str(student_id) if student_id else "anonymous"
+    return f"{pool_prefix}:v2:doc:{scope}:{document_id}"
+
+
+def build_guidelines_pool_key(
+    pool_prefix: str,
+    documents: List[Any],
+    guidelines: str,
+    student_id: Optional[Any] = None,
+) -> str:
+    scope = _resolve_doc_student_scope(documents, student_id)
+    doc_str = "-".join(sorted(str(getattr(d, "document_id", d)) for d in documents))
+    g_hash = _guidelines_hash(guidelines)
+    return f"{pool_prefix}:v2:guidelines:{scope}:{doc_str}:{g_hash}"
+
+
+def save_document_question_pool(
+    documents: List[Any],
+    questions: List[Dict[str, Any]],
+    is_viva_mode: bool = False,
+    guidelines: Optional[str] = None,
+    student_id: Optional[Any] = None,
+) -> None:
+    """Cache generated document questions safely without leaking across students or guidelines.
+
+    - Guideline-customized sessions cache ONLY under the student + document-set + guideline hash key.
+    - Unguided single-document sessions cache ONLY under that student's document_id key.
+    - Never cache globally by filename (different students may upload files with the same name).
+    """
+    if not documents or not questions:
+        return
+
+    pool_prefix = "viva_pool" if is_viva_mode else "quiz_pool"
+    clean_guidelines = _normalize_guidelines(guidelines)
+    if clean_guidelines:
+        key = build_guidelines_pool_key(pool_prefix, documents, clean_guidelines, student_id=student_id)
+        save_cached_pool(key, questions)
+        return
+
+    if len(documents) == 1:
+        doc = documents[0]
+        doc_id = str(getattr(doc, "document_id", ""))
+        if doc_id:
+            doc_student = getattr(doc, "student_id", None) or student_id
+            save_cached_pool(build_doc_pool_key(pool_prefix, doc_id, doc_student), questions)
+
+
+def invalidate_document_pools(document_id: Any, student_id: Optional[Any] = None) -> None:
+    """Best-effort removal of cached pools associated with a deleted document."""
+    if not redis_client or not document_id:
+        return
+    doc_id_str = str(document_id)
+    try:
+        keys_to_delete = [
+            build_doc_pool_key("quiz_pool", doc_id_str, student_id),
+            build_doc_pool_key("viva_pool", doc_id_str, student_id),
+            f"quiz_pool:doc:{doc_id_str}",
+            f"viva_pool:doc:{doc_id_str}",
+        ]
+        if student_id:
+            scope = str(student_id)
+            for pattern in (
+                f"quiz_pool:v2:guidelines:{scope}:*{doc_id_str}*",
+                f"viva_pool:v2:guidelines:{scope}:*{doc_id_str}*",
+            ):
+                keys_to_delete.extend(redis_client.scan_iter(match=pattern, count=100))
+        if keys_to_delete:
+            redis_client.delete(*keys_to_delete)
+    except Exception as e:
+        logger.warning(f"Failed to invalidate pools for document {doc_id_str}: {e}")
+
+
 def sample_questions_for_topic(
     student_id: str,
     topic: str,
     num_questions: int = 10,
     min_questions: int = 1,
     include_curated: bool = True,
+    guidelines: Optional[str] = None,
 ) -> Optional[List[Dict[str, Any]]]:
     """Instant targeted practice: questions whose topic matches `topic`, taken from the
     student's cached topic pool or (optionally) the curated banks."""
@@ -885,7 +981,14 @@ def sample_questions_for_topic(
     if not tn:
         return None
 
-    cached = get_cached_pool(f"quiz_pool:topic:{student_id}:{tn}")
+    clean_guidelines = _normalize_guidelines(guidelines)
+    topic_key = (
+        f"quiz_pool:v2:topic:{student_id}:{tn}:{_guidelines_hash(clean_guidelines)}"
+        if clean_guidelines
+        else f"quiz_pool:v2:topic:{student_id}:{tn}"
+    )
+
+    cached = get_cached_pool(topic_key)
     if len(cached) >= min_questions:
         pool = list(cached)
     elif include_curated:
@@ -910,17 +1013,30 @@ def sample_questions_for_topic(
     return pool[:num_questions]
 
 
-def save_topic_pool(student_id: str, topic: str, questions: List[Dict[str, Any]]):
+def save_topic_pool(
+    student_id: str,
+    topic: str,
+    questions: List[Dict[str, Any]],
+    guidelines: Optional[str] = None,
+):
     tn = _topic_norm(topic)
-    if tn:
-        save_cached_pool(f"quiz_pool:topic:{student_id}:{tn}", questions)
+    if not tn:
+        return
+    clean_guidelines = _normalize_guidelines(guidelines)
+    topic_key = (
+        f"quiz_pool:v2:topic:{student_id}:{tn}:{_guidelines_hash(clean_guidelines)}"
+        if clean_guidelines
+        else f"quiz_pool:v2:topic:{student_id}:{tn}"
+    )
+    save_cached_pool(topic_key, questions)
 
 
 def prewarm_document_pool(document_id: str, student_id: str, num_questions: int = 10):
     """Background job run after a PDF upload: generate and cache a question pool so the
     student's FIRST quiz on these notes starts instantly instead of waiting for the LLM."""
     try:
-        if get_cached_pool(f"quiz_pool:doc:{document_id}"):
+        cache_key = build_doc_pool_key("quiz_pool", document_id, student_id)
+        if get_cached_pool(cache_key):
             return
 
         from database.session import SessionLocal
@@ -932,14 +1048,17 @@ def prewarm_document_pool(document_id: str, student_id: str, num_questions: int 
             doc = db.query(Document).filter(Document.document_id == document_id).first()
             if not doc:
                 return
-            # Curated banks already serve this subject instantly
+            # Curated banks already serve this subject instantly when no LLM prewarm is needed
             if get_curated_pool_for_subject_or_file(doc.filename or "") or \
                     get_curated_pool_for_subject_or_file(doc.subject or ""):
                 return
 
             chunks = (
                 db.query(KnowledgeChunk)
-                .filter(KnowledgeChunk.document_id == doc.document_id)
+                .filter(
+                    KnowledgeChunk.student_id == doc.student_id,
+                    KnowledgeChunk.document_id == doc.document_id,
+                )
                 .limit(6)
                 .all()
             )
@@ -949,7 +1068,7 @@ def prewarm_document_pool(document_id: str, student_id: str, num_questions: int 
 
             questions = get_llm_service().generate_test_questions(context, num_questions)
             if questions:
-                save_cached_pool(f"quiz_pool:doc:{document_id}", questions)
+                save_cached_pool(cache_key, questions)
                 logger.info(f"Pre-warmed {len(questions)} questions for document {document_id}")
         finally:
             db.close()
@@ -983,7 +1102,7 @@ def save_cached_pool(key: str, questions: List[Dict[str, Any]], ttl: int = 86400
 
 
 def seed_all_curated_pools():
-    """Warm up Redis cache with all curated question banks on startup."""
+    """Warm up Redis cache with curated question banks and purge legacy shared filename keys."""
     if not redis_client:
         return
     try:
@@ -993,6 +1112,9 @@ def seed_all_curated_pools():
                 86400 * 14,
                 json.dumps(questions),
             )
+        legacy_keys = list(redis_client.scan_iter(match="quiz_pool:filename:*", count=200))
+        if legacy_keys:
+            redis_client.delete(*legacy_keys)
         logger.info("Successfully seeded Redis question pools for all enrolled subjects.")
     except Exception as e:
         logger.warning(f"Failed to seed Redis question pools: {e}")
@@ -1038,26 +1160,33 @@ def sample_viva_questions_for_documents(
     num_questions: int = 10,
     guidelines: Optional[str] = None,
     include_curated: bool = True,
+    student_id: Optional[Any] = None,
 ) -> Optional[List[Dict[str, Any]]]:
     """Fast pool lookup for viva mode (dedicated viva cache first, else adapted quiz/curated pools)."""
     if not documents:
         return None
 
-    if guidelines and guidelines.strip():
-        g_hash = hashlib.md5(guidelines.strip().lower().encode("utf-8")).hexdigest()[:12]
-        doc_str = "-".join(sorted(str(getattr(d, "document_id", d)) for d in documents))
-        cached = get_cached_pool(f"viva_pool:guidelines:{doc_str}:{g_hash}")
-        if cached and len(cached) >= min(num_questions, 5):
+    clean_guidelines = _normalize_guidelines(guidelines)
+    if clean_guidelines:
+        cache_key = build_guidelines_pool_key(
+            "viva_pool",
+            documents,
+            clean_guidelines,
+            student_id=student_id,
+        )
+        cached = get_cached_pool(cache_key)
+        if cached and len(cached) >= num_questions:
             shuffled = [adapt_question_for_viva(q) for q in cached]
             random.shuffle(shuffled)
             return shuffled[:num_questions]
         return None
 
-    # Check if every doc has a dedicated viva_pool cache
+    # Check if every doc has a dedicated student-scoped viva_pool cache
     viva_pools: List[List[Dict[str, Any]]] = []
     for doc in documents:
         doc_id = str(getattr(doc, "document_id", ""))
-        pool = get_cached_pool(f"viva_pool:doc:{doc_id}") if doc_id else []
+        doc_student = getattr(doc, "student_id", None) or student_id
+        pool = get_cached_pool(build_doc_pool_key("viva_pool", doc_id, doc_student)) if doc_id else []
         if pool:
             subj = getattr(doc, "subject", None) or (getattr(doc, "filename", "") or "").removesuffix(".pdf") or "General"
             viva_pools.append([{**adapt_question_for_viva(q), "subject": q.get("subject") or subj} for q in pool])
@@ -1065,15 +1194,17 @@ def sample_viva_questions_for_documents(
     if len(viva_pools) == len(documents):
         flattened = [item for p in viva_pools for item in p]
         random.shuffle(flattened)
-        if len(flattened) >= min(num_questions, 5):
+        min_required = min(num_questions, 5) if include_curated else num_questions
+        if len(flattened) >= min_required:
             return flattened[:num_questions]
 
     # Fallback to fast quiz / curated pools adapted for oral viva
     fast_quiz = sample_questions_for_documents(
         documents=documents,
         num_questions=num_questions,
-        guidelines=guidelines,
+        guidelines=None,
         include_curated=include_curated,
+        student_id=student_id,
     )
     if fast_quiz:
         return [adapt_question_for_viva(q) for q in fast_quiz]
@@ -1086,16 +1217,24 @@ def sample_questions_for_documents(
     num_questions: int = 10,
     guidelines: Optional[str] = None,
     include_curated: bool = True,
+    student_id: Optional[Any] = None,
 ) -> Optional[List[Dict[str, Any]]]:
     """
     Attempt to fulfill the question request instantaneously (< 15ms)
-    from document-specific Redis caches or (when include_curated=True) curated banks.
+    from student- and document-specific Redis caches or (when include_curated=True) curated banks.
     """
-    if guidelines and guidelines.strip():
-        # Custom guidelines require specific focus; check if this exact guideline hash was cached
-        g_hash = hashlib.md5(guidelines.strip().lower().encode("utf-8")).hexdigest()[:12]
-        doc_str = "-".join(sorted(str(getattr(d, 'document_id', d)) for d in documents))
-        cache_key = f"quiz_pool:guidelines:{doc_str}:{g_hash}"
+    if not documents:
+        return None
+
+    clean_guidelines = _normalize_guidelines(guidelines)
+    if clean_guidelines:
+        # Custom guidelines require specific focus; check if this student + guideline hash was cached
+        cache_key = build_guidelines_pool_key(
+            "quiz_pool",
+            documents,
+            clean_guidelines,
+            student_id=student_id,
+        )
         cached = get_cached_pool(cache_key)
         if cached and len(cached) >= num_questions:
             shuffled = list(cached)
@@ -1103,28 +1242,23 @@ def sample_questions_for_documents(
             return shuffled[:num_questions]
         return None
 
-    if not documents:
-        return None
-
     # Collect available pools for all selected documents
     doc_pools: List[List[Dict[str, Any]]] = []
 
     for doc in documents:
         doc_id = str(getattr(doc, "document_id", ""))
+        doc_student = getattr(doc, "student_id", None) or student_id
         filename = getattr(doc, "filename", "") or ""
         subject = getattr(doc, "subject", "") or ""
         doc_subject = subject or (filename[:-4] if filename.lower().endswith(".pdf") else filename) or "General"
 
-        # 1. Try Redis document-specific pool (generated from this exact PDF)
+        # 1. Try Redis student+document-specific pool (generated from this exact uploaded PDF)
         pool = []
         if doc_id:
-            pool = get_cached_pool(f"quiz_pool:doc:{doc_id}")
+            pool = get_cached_pool(build_doc_pool_key("quiz_pool", doc_id, doc_student))
 
-        # 2. Try Redis filename pool
-        if not pool and filename:
-            pool = get_cached_pool(f"quiz_pool:filename:{filename}")
-
-        # 3. Only check subject/curated banks when explicitly allowed (fallback)
+        # 2. Only check subject/curated banks when explicitly allowed (fallback)
+        # Never fall back to global filename-keyed pools across students.
         if include_curated:
             if not pool and subject:
                 pool = get_cached_pool(f"quiz_pool:subject:{_normalize_key(subject)}")
@@ -1148,6 +1282,10 @@ def sample_questions_for_documents(
             doc_pools.append(p_copy)
 
     if not doc_pools:
+        return None
+
+    # When curated fallback is disabled (real PDF chunks + LLM ready), ensure every selected doc is covered
+    if not include_curated and len(doc_pools) < len(documents):
         return None
 
     # Proportional multi-document distribution
@@ -1183,7 +1321,8 @@ def sample_questions_for_documents(
             if len(selected_questions) >= num_questions:
                 break
 
-    if len(selected_questions) >= min(num_questions, 5):
+    min_required = min(num_questions, 5) if include_curated else num_questions
+    if len(selected_questions) >= min_required:
         # We have a solid set!
         random.shuffle(selected_questions)
         return selected_questions[:num_questions]

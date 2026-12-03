@@ -899,6 +899,29 @@ export default function TestPage() {
 
   const [revealedHintId, setRevealedHintId] = useState(null)
 
+  const clearSessionState = () => {
+    targetRunKey.current = ''
+    setMasterySaveError('')
+    setTargetStatus('idle')
+    setSessionState('setup')
+    setMode(null)
+    setSelectedSubjects([])
+    setGenerationError('')
+    setQuestionCount(10)
+    setCustomGuidelines('')
+    setQuestions([])
+    setCurrentQuestionIndex(0)
+    setAnswers({})
+    setSessionStartedAt(null)
+    setSessionCompletedAt(null)
+    setQuizResults(null)
+    setMasteryResult(null)
+    setSubmitting(false)
+    setVivaResults(null)
+    setExpandedRows({})
+    setRevealedHintId(null)
+  }
+
   useEffect(() => {
     if (
       sessionState !== 'quiz' &&
@@ -1276,26 +1299,8 @@ export default function TestPage() {
   }
 
   const resetToSetup = () => {
-    targetRunKey.current = ''
-    setMasterySaveError('')
-    setTargetStatus('idle')
     setSearchParams({}, { replace: true })
-    setSessionState('setup')
-    setMode(null)
-    setSelectedSubjects([])
-    setGenerationError('')
-    setQuestionCount(10)
-    setCustomGuidelines('')
-    setQuestions([])
-    setCurrentQuestionIndex(0)
-    setAnswers({})
-    setSessionStartedAt(null)
-    setSessionCompletedAt(null)
-    setQuizResults(null)
-    setMasteryResult(null)
-    setSubmitting(false)
-    setVivaResults(null)
-    setExpandedRows({})
+    clearSessionState()
   }
 
   const toggleSubject = (documentId) => {

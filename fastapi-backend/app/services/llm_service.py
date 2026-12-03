@@ -343,9 +343,10 @@ class LLMService:
         guidelines_instruction = ""
         if guidelines and guidelines.strip():
             guidelines_instruction = f"""
-17. CUSTOM TEACHER / STUDENT GUIDELINES:
-Strictly incorporate these specific session constraints/focus areas:
+18. CUSTOM TEACHER / STUDENT GUIDELINES:
+Strictly incorporate these specific session constraints/focus areas when selecting or framing questions from the study material:
 "{guidelines.strip()}"
+Set each question's "topic" field to the actual subject concept covered by that question (do NOT copy raw guideline instruction text verbatim into "topic").
 """
 
         prompt = f"""
@@ -616,8 +617,9 @@ STUDY MATERIAL:
         if guidelines and guidelines.strip():
             guidelines_instruction = f"""
 12. CUSTOM TEACHER / STUDENT GUIDELINES:
-Strictly incorporate these specific session constraints/focus areas:
+Strictly incorporate these specific session constraints/focus areas when selecting or framing questions from the study material:
 "{guidelines.strip()}"
+Set each question's "topic" field to the actual subject concept covered by that question (do NOT copy raw guideline instruction text verbatim into "topic").
 """
 
         prompt = f"""
