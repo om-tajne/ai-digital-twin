@@ -3,6 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
 import { authFetch } from "../utils/authFetch";
+import {
+  prefetchTargetedPractice,
+  warmTopicsInBackend,
+} from "../utils/practicePrefetch";
 
 const API_URL = FASTAPI_URL;
 
@@ -48,6 +52,17 @@ export default function TopStruggles({ studentId: propStudentId }) {
     try {
       const records = await loadStrugglesData(studentId);
       setStruggles(records);
+      if (records.length) {
+        warmTopicsInBackend(studentId, records);
+        records.slice(0, 3).forEach((item) => {
+          prefetchTargetedPractice({
+            studentId,
+            topic: item?.topic,
+            subject: item?.subject,
+            cacheOnly: true,
+          });
+        });
+      }
     } catch (err) {
       console.error("Failed to load struggles:", err);
       setError("Unable to load top struggles.");
@@ -66,6 +81,17 @@ export default function TopStruggles({ studentId: propStudentId }) {
         if (!cancelled) {
           setStruggles(records);
           setError("");
+          if (records.length) {
+            warmTopicsInBackend(studentId, records);
+            records.slice(0, 3).forEach((item) => {
+              prefetchTargetedPractice({
+                studentId,
+                topic: item?.topic,
+                subject: item?.subject,
+                cacheOnly: true,
+              });
+            });
+          }
         }
       } catch (err) {
         console.error("Failed to load struggles:", err);
@@ -82,7 +108,17 @@ export default function TopStruggles({ studentId: propStudentId }) {
     };
   }, [studentId, loadStrugglesData]);
 
+  const handlePrefetchTopic = (item) => {
+    if (!studentId || !item?.topic) return;
+    prefetchTargetedPractice({
+      studentId,
+      topic: item.topic,
+      subject: item.subject,
+    });
+  };
+
   const handlePracticeTopic = (item) => {
+    handlePrefetchTopic(item);
     const topic = item?.topic || "";
     const subject = item?.subject || "";
     navigate(`/test?topic=${encodeURIComponent(topic)}&subject=${encodeURIComponent(subject)}`);
@@ -274,6 +310,9 @@ export default function TopStruggles({ studentId: propStudentId }) {
                   <button
                     type="button"
                     className="practice-btn"
+                    onMouseEnter={() => handlePrefetchTopic(item)}
+                    onFocus={() => handlePrefetchTopic(item)}
+                    onTouchStart={() => handlePrefetchTopic(item)}
                     onClick={() => handlePracticeTopic(item)}
                     title={`Start practice quiz on ${item.topic}`}
                   >

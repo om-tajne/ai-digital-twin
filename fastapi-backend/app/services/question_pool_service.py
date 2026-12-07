@@ -8,11 +8,16 @@ Provides sub-50ms test question generation by leveraging:
 """
 
 import json
+import os
 import re
+import time
+import uuid
 import logging
 import random
 import hashlib
-from typing import List, Dict, Optional, Any
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Dict, Optional, Any, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +26,16 @@ try:
     from app.services.mastery_service import redis_client
 except Exception:
     redis_client = None
+
+# In-process fallback cache used only if Redis is unavailable/unconfigured
+_MEMORY_POOL_CACHE: Dict[str, tuple] = {}
+_MEMORY_CACHE_LOCK = threading.Lock()
+_MEMORY_CACHE_MAX_KEYS = 500
+
+# Bounded sequential background pre-warmer to avoid API concurrency spikes (503s)
+_PREWARM_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-prewarm")
+_IN_FLIGHT_FUTURES: Dict[str, Any] = {}
+_IN_FLIGHT_LOCK = threading.Lock()
 
 # ============================================================
 # CURATED HIGH-QUALITY QUESTION BANKS FOR UPLOADED NOTES
@@ -879,6 +894,29 @@ def _normalize_guidelines(guidelines: Optional[str]) -> str:
     return " ".join(str(guidelines).strip().split())
 
 
+def is_default_targeted_guidelines(guidelines: Optional[str]) -> bool:
+    """Return True when guidelines are empty or just the built-in targeted-practice prompt."""
+    clean = _normalize_guidelines(guidelines)
+    if not clean:
+        return True
+    return clean.lower().startswith("targeted practice on ")
+
+
+def build_targeted_guidelines(topic: str, subject: Optional[str] = None) -> str:
+    """Construct the canonical targeted-practice LLM prompt for a topic."""
+    clean_topic = " ".join(str(topic or "").split()).strip()
+    clean_subject = " ".join(str(subject or "").split()).strip()
+    label = (
+        f"{clean_topic} ({clean_subject})"
+        if clean_subject and clean_subject.lower() != "general"
+        else clean_topic
+    )
+    return (
+        f'Targeted practice on "{label}". Every question MUST be about {clean_topic} only - '
+        f"do not ask about any other topic. Mix conceptual and application questions to expose gaps."
+    )
+
+
 def _guidelines_hash(guidelines: str) -> str:
     normalized = _normalize_guidelines(guidelines)
     return hashlib.md5(normalized.lower().encode("utf-8")).hexdigest()[:12]
@@ -897,6 +935,19 @@ def _resolve_doc_student_scope(documents: List[Any], student_id: Optional[Any] =
 def build_doc_pool_key(pool_prefix: str, document_id: Any, student_id: Optional[Any] = None) -> str:
     scope = str(student_id) if student_id else "anonymous"
     return f"{pool_prefix}:v2:doc:{scope}:{document_id}"
+
+
+def build_topic_pool_key(
+    student_id: Any,
+    topic: str,
+    guidelines: Optional[str] = None,
+) -> str:
+    tn = _topic_norm(topic)
+    scope = str(student_id) if student_id else "anonymous"
+    if not is_default_targeted_guidelines(guidelines):
+        clean_guidelines = _normalize_guidelines(guidelines)
+        return f"quiz_pool:v2:topic:{scope}:{tn}:{_guidelines_hash(clean_guidelines)}"
+    return f"quiz_pool:v2:topic:{scope}:{tn}"
 
 
 def build_guidelines_pool_key(
@@ -944,9 +995,19 @@ def save_document_question_pool(
 
 def invalidate_document_pools(document_id: Any, student_id: Optional[Any] = None) -> None:
     """Best-effort removal of cached pools associated with a deleted document."""
-    if not redis_client or not document_id:
+    if not document_id:
         return
     doc_id_str = str(document_id)
+    scope = str(student_id) if student_id else None
+
+    # Clear fallback in-memory cache first
+    with _MEMORY_CACHE_LOCK:
+        for k in list(_MEMORY_POOL_CACHE.keys()):
+            if doc_id_str in k or (scope and k.startswith(f"quiz_pool:v2:topic:{scope}:")):
+                _MEMORY_POOL_CACHE.pop(k, None)
+
+    if not redis_client:
+        return
     try:
         keys_to_delete = [
             build_doc_pool_key("quiz_pool", doc_id_str, student_id),
@@ -954,17 +1015,47 @@ def invalidate_document_pools(document_id: Any, student_id: Optional[Any] = None
             f"quiz_pool:doc:{doc_id_str}",
             f"viva_pool:doc:{doc_id_str}",
         ]
-        if student_id:
-            scope = str(student_id)
+        if scope:
             for pattern in (
                 f"quiz_pool:v2:guidelines:{scope}:*{doc_id_str}*",
                 f"viva_pool:v2:guidelines:{scope}:*{doc_id_str}*",
+                f"quiz_pool:v2:topic:{scope}:*",
             ):
                 keys_to_delete.extend(redis_client.scan_iter(match=pattern, count=100))
         if keys_to_delete:
             redis_client.delete(*keys_to_delete)
     except Exception as e:
         logger.warning(f"Failed to invalidate pools for document {doc_id_str}: {e}")
+
+
+def _collect_matching_doc_pool_questions(student_id: str, tn: str) -> List[Dict[str, Any]]:
+    """Collect matching topic questions from this student's unguided document pools only."""
+    if not student_id or not tn:
+        return []
+    prefix = f"quiz_pool:v2:doc:{student_id}:"
+    doc_keys: List[str] = []
+    if redis_client:
+        try:
+            doc_keys = list(redis_client.scan_iter(match=f"{prefix}*", count=100))
+        except Exception:
+            doc_keys = []
+    if not doc_keys:
+        with _MEMORY_CACHE_LOCK:
+            doc_keys = [k for k in _MEMORY_POOL_CACHE.keys() if k.startswith(prefix)]
+
+    matched: List[Dict[str, Any]] = []
+    seen = set()
+    for dkey in doc_keys:
+        key_str = dkey.decode("utf-8") if isinstance(dkey, bytes) else str(dkey)
+        for q in get_cached_pool(key_str):
+            qt = _topic_norm(q.get("topic"))
+            text = (q.get("question_text") or "").strip().lower()
+            if not qt or not text or text in seen:
+                continue
+            if qt == tn or tn in qt or qt in tn:
+                seen.add(text)
+                matched.append(q)
+    return matched
 
 
 def sample_questions_for_topic(
@@ -976,35 +1067,36 @@ def sample_questions_for_topic(
     guidelines: Optional[str] = None,
 ) -> Optional[List[Dict[str, Any]]]:
     """Instant targeted practice: questions whose topic matches `topic`, taken from the
-    student's cached topic pool or (optionally) the curated banks."""
+    student's cached topic pool, unguided student document pools, or (optionally) curated banks."""
     tn = _topic_norm(topic)
     if not tn:
         return None
 
-    clean_guidelines = _normalize_guidelines(guidelines)
-    topic_key = (
-        f"quiz_pool:v2:topic:{student_id}:{tn}:{_guidelines_hash(clean_guidelines)}"
-        if clean_guidelines
-        else f"quiz_pool:v2:topic:{student_id}:{tn}"
-    )
+    use_canonical = is_default_targeted_guidelines(guidelines)
+    topic_key = build_topic_pool_key(student_id, topic, guidelines)
 
     cached = get_cached_pool(topic_key)
-    if len(cached) >= min_questions:
-        pool = list(cached)
-    elif include_curated:
-        pool = []
-        seen = set()
+    pool: List[Dict[str, Any]] = list(cached) if cached else []
+
+    if len(pool) < min_questions and use_canonical:
+        seen = {(q.get("question_text") or "").strip().lower() for q in pool}
+        for q in _collect_matching_doc_pool_questions(str(student_id), tn):
+            text = (q.get("question_text") or "").strip().lower()
+            if text and text not in seen:
+                seen.add(text)
+                pool.append(q)
+
+    if len(pool) < min_questions and include_curated:
+        seen = {(q.get("question_text") or "").strip().lower() for q in pool}
         for bank in CURATED_QUESTION_BANKS.values():
             for q in bank:
                 qt = _topic_norm(q.get("topic"))
                 text = (q.get("question_text") or "").strip().lower()
-                if not qt or text in seen:
+                if not qt or not text or text in seen:
                     continue
                 if qt == tn or tn in qt or qt in tn:
                     seen.add(text)
                     pool.append(q)
-    else:
-        pool = []
 
     if len(pool) < min_questions:
         return None
@@ -1020,22 +1112,60 @@ def save_topic_pool(
     guidelines: Optional[str] = None,
 ):
     tn = _topic_norm(topic)
-    if not tn:
+    if not tn or not questions:
         return
-    clean_guidelines = _normalize_guidelines(guidelines)
-    topic_key = (
-        f"quiz_pool:v2:topic:{student_id}:{tn}:{_guidelines_hash(clean_guidelines)}"
-        if clean_guidelines
-        else f"quiz_pool:v2:topic:{student_id}:{tn}"
-    )
-    save_cached_pool(topic_key, questions)
+    topic_key = build_topic_pool_key(student_id, topic, guidelines)
+    existing = get_cached_pool(topic_key)
+    merged: List[Dict[str, Any]] = []
+    seen = set()
+    for q in list(questions) + list(existing):
+        text = (q.get("question_text") or "").strip().lower()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        merged.append(q)
+        if len(merged) >= 20:
+            break
+    if merged:
+        save_cached_pool(topic_key, merged)
+
+
+def _acquire_prewarm_lock(lock_key: str, ttl_seconds: int = 60) -> bool:
+    """Best-effort distributed lock so FastAPI and Celery never pre-warm the same key twice."""
+    if not redis_client or not hasattr(redis_client, "set"):
+        return True
+    try:
+        return bool(redis_client.set(lock_key, "1", nx=True, ex=ttl_seconds))
+    except TypeError:
+        return True
+    except Exception:
+        return True
+
+
+def _release_prewarm_lock(lock_key: str) -> None:
+    if not redis_client or not hasattr(redis_client, "delete"):
+        return
+    try:
+        redis_client.delete(lock_key)
+    except Exception:
+        pass
 
 
 def prewarm_document_pool(document_id: str, student_id: str, num_questions: int = 10):
     """Background job run after a PDF upload: generate and cache a question pool so the
     student's FIRST quiz on these notes starts instantly instead of waiting for the LLM."""
+    lock_key = f"prewarm_lock:doc:{student_id}:{document_id}"
+    lock_acquired = False
     try:
         cache_key = build_doc_pool_key("quiz_pool", document_id, student_id)
+        if get_cached_pool(cache_key):
+            return
+
+        if not _acquire_prewarm_lock(lock_key, ttl_seconds=60):
+            return
+        lock_acquired = True
+
+        # Re-check after acquiring lock in case another worker just populated it
         if get_cached_pool(cache_key):
             return
 
@@ -1047,10 +1177,6 @@ def prewarm_document_pool(document_id: str, student_id: str, num_questions: int 
         try:
             doc = db.query(Document).filter(Document.document_id == document_id).first()
             if not doc:
-                return
-            # Curated banks already serve this subject instantly when no LLM prewarm is needed
-            if get_curated_pool_for_subject_or_file(doc.filename or "") or \
-                    get_curated_pool_for_subject_or_file(doc.subject or ""):
                 return
 
             chunks = (
@@ -1066,7 +1192,11 @@ def prewarm_document_pool(document_id: str, student_id: str, num_questions: int 
             if not context:
                 return
 
-            questions = get_llm_service().generate_test_questions(context, num_questions)
+            llm = get_llm_service()
+            if getattr(llm, "is_in_cooldown", None) and llm.is_in_cooldown():
+                return False
+
+            questions = llm.generate_test_questions(context, num_questions)
             if questions:
                 save_cached_pool(cache_key, questions)
                 logger.info(f"Pre-warmed {len(questions)} questions for document {document_id}")
@@ -1074,31 +1204,641 @@ def prewarm_document_pool(document_id: str, student_id: str, num_questions: int 
             db.close()
     except Exception as err:  # noqa: BLE001
         logger.warning(f"Question pool pre-warm skipped for {document_id}: {err}")
+    finally:
+        if lock_acquired:
+            _release_prewarm_lock(lock_key)
+
+
+def prewarm_topic_pool(
+    student_id: str,
+    topic: str,
+    subject: Optional[str] = None,
+    num_questions: int = 10,
+    guidelines: Optional[str] = None,
+) -> bool:
+    """Pre-generate and cache targeted practice questions for a student's weak/planned topic."""
+    clean_topic = " ".join(str(topic or "").split()).strip()
+    tn = _topic_norm(clean_topic)
+    if not student_id or not tn:
+        return False
+
+    topic_cache_key = build_topic_pool_key(student_id, clean_topic, guidelines=guidelines)
+    lock_key = f"prewarm_lock:topic:{topic_cache_key}"
+    lock_acquired = False
+    try:
+        min_ready = min(5, max(1, num_questions))
+        if sample_questions_for_topic(
+            str(student_id),
+            clean_topic,
+            num_questions=num_questions,
+            min_questions=min_ready,
+            include_curated=False,
+            guidelines=guidelines,
+        ):
+            return True
+
+        if not _acquire_prewarm_lock(lock_key, ttl_seconds=60):
+            return False
+        lock_acquired = True
+
+        if sample_questions_for_topic(
+            str(student_id),
+            clean_topic,
+            num_questions=num_questions,
+            min_questions=min_ready,
+            include_curated=False,
+            guidelines=guidelines,
+        ):
+            return True
+
+        from database.session import SessionLocal
+        from database.models import KnowledgeChunk
+        from app.services.llm_service import get_llm_service
+        from app.services.rag_service import retrieve_relevant_chunks, retrieve_topic_chunks_fast
+
+        student_uuid = uuid.UUID(str(student_id))
+        db = SessionLocal()
+        try:
+            has_chunks = (
+                db.query(KnowledgeChunk.chunk_id)
+                .filter(KnowledgeChunk.student_id == student_uuid)
+                .first()
+                is not None
+            )
+            llm = get_llm_service()
+            llm_ready = bool(getattr(llm, "llm", None))
+
+            if getattr(llm, "is_in_cooldown", None) and llm.is_in_cooldown():
+                return False
+
+            if not has_chunks or not llm_ready:
+                curated = sample_questions_for_topic(
+                    str(student_id),
+                    clean_topic,
+                    num_questions=num_questions,
+                    min_questions=1,
+                    include_curated=True,
+                    guidelines=guidelines,
+                )
+                if curated:
+                    save_topic_pool(str(student_id), clean_topic, curated, guidelines=guidelines)
+                    return True
+                return False
+
+            chunks = retrieve_topic_chunks_fast(
+                db=db,
+                student_id=student_uuid,
+                topic=clean_topic,
+                subject=subject,
+                top_k=5,
+            )
+            if not chunks:
+                from app.services.rag_service import retrieve_subject_chunks_fast
+                chunks = retrieve_subject_chunks_fast(
+                    db=db,
+                    student_id=student_uuid,
+                    subject=subject,
+                    top_k=5,
+                )
+            if not chunks:
+                chunks = retrieve_relevant_chunks(
+                    db=db,
+                    student_id=student_uuid,
+                    query=clean_topic,
+                    top_k=6,
+                )
+
+            context = " ".join(
+                c.text_content
+                for c in (chunks or [])
+                if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
+            ).strip()
+
+            if not context:
+                return False
+
+            effective_guidelines = (
+                guidelines
+                if guidelines and str(guidelines).strip()
+                else build_targeted_guidelines(clean_topic, subject)
+            )
+            questions = llm.generate_test_questions(
+                context,
+                num_questions,
+                guidelines=effective_guidelines,
+            )
+            if questions and len(questions) >= min_ready:
+                default_subject = (
+                    subject.strip()
+                    if subject and subject.strip() and subject.strip().lower() != "general"
+                    else clean_topic
+                )
+                enriched = [
+                    {**q, "subject": q.get("subject") or default_subject}
+                    for q in questions
+                ]
+                save_topic_pool(str(student_id), clean_topic, enriched, guidelines=guidelines)
+                logger.info(
+                    f"Pre-warmed {len(enriched)} targeted questions for topic '{clean_topic}' (student={student_id})"
+                )
+                return True
+            return False
+        finally:
+            db.close()
+    except Exception as err:  # noqa: BLE001
+        logger.warning(f"Topic pool pre-warm skipped for '{topic}': {err}")
+        return False
+    finally:
+        if lock_acquired:
+            _release_prewarm_lock(lock_key)
+
+
+def _clear_in_flight(flight_key: str, future: Any) -> None:
+    with _IN_FLIGHT_LOCK:
+        if _IN_FLIGHT_FUTURES.get(flight_key) is future:
+            _IN_FLIGHT_FUTURES.pop(flight_key, None)
+
+
+def schedule_topic_prewarm(
+    student_id: str,
+    topics: Iterable[Any],
+    num_questions: int = 10,
+) -> List[str]:
+    """Schedule non-blocking background pre-warming for un-cached topics."""
+    if not student_id or "PYTEST_CURRENT_TEST" in os.environ:
+        return []
+
+    scheduled: List[str] = []
+    seen_norms = set()
+
+    for item in topics or []:
+        if isinstance(item, dict):
+            raw_topic = item.get("topic")
+            raw_subject = item.get("subject")
+        elif isinstance(item, (tuple, list)) and len(item) >= 1:
+            raw_topic = item[0]
+            raw_subject = item[1] if len(item) > 1 else None
+        else:
+            raw_topic = item
+            raw_subject = None
+
+        clean_topic = " ".join(str(raw_topic or "").split()).strip()
+        tn = _topic_norm(clean_topic)
+        if not tn or tn in seen_norms:
+            continue
+        seen_norms.add(tn)
+
+        if sample_questions_for_topic(
+            str(student_id),
+            clean_topic,
+            num_questions=num_questions,
+            min_questions=min(5, num_questions),
+            include_curated=False,
+        ):
+            continue
+
+        flight_key = f"topic:{student_id}:{tn}"
+        with _IN_FLIGHT_LOCK:
+            existing = _IN_FLIGHT_FUTURES.get(flight_key)
+            if existing is not None and not existing.done():
+                scheduled.append(clean_topic)
+                continue
+            fut = _PREWARM_EXECUTOR.submit(
+                prewarm_topic_pool,
+                str(student_id),
+                clean_topic,
+                raw_subject,
+                num_questions,
+            )
+            _IN_FLIGHT_FUTURES[flight_key] = fut
+            fut.add_done_callback(lambda f, fk=flight_key: _clear_in_flight(fk, f))
+            scheduled.append(clean_topic)
+
+        if len(scheduled) >= 5:
+            break
+
+    return scheduled
+
+
+def schedule_document_prewarm(
+    student_id: str,
+    document_ids: Iterable[str],
+    num_questions: int = 10,
+) -> List[str]:
+    """Schedule non-blocking background pre-warming for un-cached uploaded PDFs."""
+    if not student_id or "PYTEST_CURRENT_TEST" in os.environ:
+        return []
+
+    scheduled: List[str] = []
+    for raw_doc_id in document_ids or []:
+        doc_id = str(raw_doc_id or "").strip()
+        if not doc_id:
+            continue
+        if get_cached_pool(build_doc_pool_key("quiz_pool", doc_id, student_id)):
+            continue
+
+        flight_key = f"doc:{student_id}:{doc_id}"
+        with _IN_FLIGHT_LOCK:
+            existing = _IN_FLIGHT_FUTURES.get(flight_key)
+            if existing is not None and not existing.done():
+                scheduled.append(doc_id)
+                continue
+            fut = _PREWARM_EXECUTOR.submit(
+                prewarm_document_pool,
+                doc_id,
+                str(student_id),
+                num_questions,
+            )
+            _IN_FLIGHT_FUTURES[flight_key] = fut
+            fut.add_done_callback(lambda f, fk=flight_key: _clear_in_flight(fk, f))
+            scheduled.append(doc_id)
+
+        if len(scheduled) >= 5:
+            break
+
+    return scheduled
+
+
+def wait_for_inflight_topic_prewarm(
+    student_id: str,
+    topic: str,
+    guidelines: Optional[str] = None,
+    timeout: float = 3.5,
+) -> bool:
+    """Join an already-running topic pre-warm briefly instead of firing a duplicate LLM request.
+
+    If the pre-warm job is only queued (not started yet), cancel it immediately so the
+    foreground user request runs right away without queue delay.
+    Returns True if a background job is still actively running after timeout.
+    """
+    if not student_id or not is_default_targeted_guidelines(guidelines):
+        return False
+    tn = _topic_norm(topic)
+    if not tn:
+        return False
+    flight_key = f"topic:{student_id}:{tn}"
+    with _IN_FLIGHT_LOCK:
+        fut = _IN_FLIGHT_FUTURES.get(flight_key)
+    if fut is None or fut.done():
+        return False
+    # Cancel if still queued; if already running, wait briefly for it to complete
+    if fut.cancel():
+        _clear_in_flight(flight_key, fut)
+        return False
+    try:
+        fut.result(timeout=timeout)
+        return False
+    except Exception:
+        return not fut.done()
+
+
+_SYNTH_STOP_TERMS = frozenset({
+    "page", "unit", "chapter", "notes", "figure", "table", "section", "example",
+    "these", "those", "their", "there", "which", "where", "while", "using",
+    "because", "however", "therefore", "between", "within", "through",
+})
+
+
+def synthesize_questions_from_context(
+    topic: Optional[str],
+    context: str,
+    subject: Optional[str] = None,
+    num_questions: int = 5,
+) -> List[Dict[str, Any]]:
+    """Fast deterministic MCQ synthesizer grounded in the student's actual PDF chunks.
+
+    Used ONLY when the external LLM is unavailable (503/504) or exceeds the fast latency budget,
+    so Practice never hangs indefinitely or crashes with 502.
+    """
+    clean_topic = " ".join(str(topic or "").split()).strip() or "Core Concepts"
+    clean_subject = (
+        " ".join(str(subject or "").split()).strip()
+        if subject and str(subject).strip().lower() != "general"
+        else clean_topic
+    )
+    target = max(1, min(num_questions, 15))
+    results: List[Dict[str, Any]] = []
+    seen_q_texts = set()
+
+    # 1. Include any matching curated questions for this topic first
+    tn = _topic_norm(clean_topic)
+    if tn:
+        for bank in CURATED_QUESTION_BANKS.values():
+            for q in bank:
+                qt = _topic_norm(q.get("topic"))
+                text = (q.get("question_text") or "").strip().lower()
+                if qt and text and text not in seen_q_texts and (qt == tn or tn in qt or qt in tn):
+                    seen_q_texts.add(text)
+                    results.append({**q, "topic": clean_topic, "subject": clean_subject})
+                    if len(results) >= target:
+                        return results[:target]
+
+    if not context or not str(context).strip():
+        return results
+
+    # 2. Extract clean factual sentences with page citations from the student's matched chunks
+    topic_words = [
+        w for w in re.findall(r"[a-z0-9]+", clean_topic.lower())
+        if len(w) >= 3 and w not in _SYNTH_STOP_TERMS
+    ]
+
+    cleaned_entries: List[tuple] = []  # (relevance_score, sentence, citation)
+    short_entries: List[tuple] = []
+    current_citation = "Uploaded Study Notes"
+    raw_segments = re.split(r"(?<=[.!?])\s+|\r?\n+", str(context))
+    for seg in raw_segments:
+        s = " ".join(seg.split()).strip()
+        if not s:
+            continue
+        src_match = re.search(r"\[SOURCE DOCUMENT:\s*([^\]]+)\]", s, re.IGNORECASE)
+        if src_match:
+            current_citation = src_match.group(1).strip()
+            s = re.sub(r"\[SOURCE DOCUMENT:[^\]]+\]", "", s, flags=re.IGNORECASE).strip()
+        page_match = re.search(r"\bPage\s*(?:No\.?\s*[:-]?\s*)(\d+)\b", s, re.IGNORECASE)
+        if page_match:
+            current_citation = f"Notes, Page {page_match.group(1)}"
+            s = re.sub(r"\bPage\s*(?:No\.?\s*[:-]?\s*)\d+\b", "", s, flags=re.IGNORECASE).strip(" :-•\t")
+        if len(s) > 260:
+            s = s[:257].rsplit(" ", 1)[0].strip() + "..."
+        alpha_chars = sum(1 for ch in s if ch.isalpha())
+        if alpha_chars < 10:
+            continue
+        low = s.lower()
+        rel = sum(2 for tw in topic_words if tw in low)
+        if re.search(r"\b(is|are|refers to|means|consists of|contains|uses|provides|allows|handles|stores|executes)\b", low):
+            rel += 1
+        if len(s) >= 35 and alpha_chars >= 20:
+            cleaned_entries.append((rel, s, current_citation))
+        elif len(s) >= 16:
+            short_entries.append((rel, s, current_citation))
+
+    if len(cleaned_entries) < target and short_entries:
+        seen_entry_texts = {e[1].lower() for e in cleaned_entries}
+        for entry in short_entries:
+            if entry[1].lower() not in seen_entry_texts:
+                seen_entry_texts.add(entry[1].lower())
+                cleaned_entries.append(entry)
+
+    if not cleaned_entries:
+        fallback_line = " ".join(str(context).split()).strip()
+        if fallback_line:
+            cleaned_entries.append((0, fallback_line[:180], current_citation))
+        else:
+            return results
+
+    cleaned_entries.sort(key=lambda item: -item[0])
+
+    def _trim_opt(text: str, limit: int = 140) -> str:
+        t = " ".join(text.split()).strip().rstrip(".")
+        if len(t) <= limit:
+            return t
+        cut = t[:limit].rsplit(" ", 1)[0]
+        return (cut or t[:limit]).strip() + "..."
+
+    # Collect distinct factual snippets and candidate technical terms for distractors
+    all_snippets = list(dict.fromkeys(_trim_opt(entry[1]) for entry in cleaned_entries))
+    candidate_terms: List[str] = []
+    for _, sent, _ in cleaned_entries:
+        for m in re.findall(r"\b(?:[A-Z][a-zA-Z0-9-]{2,}(?:\s+[A-Z][a-zA-Z0-9-]{2,}){0,2}|[a-z]{4,}(?:\s+[a-z]{4,})?)\b", sent):
+            t_clean = m.strip()
+            if t_clean.lower() not in _SYNTH_STOP_TERMS and len(t_clean) >= 4:
+                if t_clean not in candidate_terms:
+                    candidate_terms.append(t_clean)
+
+    generic_distractors = [
+        f"It operates independently without interacting with {clean_topic} or system memory",
+        f"It disables instruction execution and halts hardware interrupts permanently",
+        f"It stores only temporary graphics buffers outside main system architecture",
+        f"It bypasses data and control paths in favor of manual serial switching",
+        f"It prevents sequential program execution across all processing units",
+    ]
+
+    def _build_4_options(correct_text: str, pool_candidates: List[str]) -> Optional[List[str]]:
+        correct_clean = _trim_opt(correct_text)
+        if not correct_clean:
+            return None
+        opts = [correct_clean]
+        seen_o = {correct_clean.lower()}
+        for cand in pool_candidates + generic_distractors:
+            c_clean = _trim_opt(cand)
+            if not c_clean or c_clean.lower() in seen_o:
+                continue
+            # Avoid near-duplicate prefixes
+            if c_clean.lower() in correct_clean.lower() or correct_clean.lower() in c_clean.lower():
+                continue
+            seen_o.add(c_clean.lower())
+            opts.append(c_clean)
+            if len(opts) == 4:
+                break
+        if len(opts) < 4:
+            return None
+        random.shuffle(opts)
+        return opts
+
+    # 3. Synthesize comprehension & recall MCQs from note entries
+    for idx, (_, sent, citation) in enumerate(cleaned_entries):
+        if len(results) >= target:
+            break
+
+        def_match = re.match(
+            r"^([A-Za-z0-9 ()/-]{3,65}?)\s+(is|are|refers to|means|consists of|uses|provides|allows|stores|controls|executes)\s+(.+)$",
+            sent,
+            re.IGNORECASE,
+        )
+
+        q_text = ""
+        correct_opt = ""
+        distractor_pool: List[str] = []
+
+        if def_match and len(def_match.group(3).strip()) >= 18:
+            subj_phrase = def_match.group(1).strip(" :-•")
+            verb = def_match.group(2).strip().lower()
+            pred = def_match.group(3).strip()
+            correct_opt = f"{subj_phrase} {verb} {pred}" if len(pred) < 35 else pred
+            q_text = (
+                f"According to your notes on {clean_topic}, what best describes "
+                f"\"{subj_phrase}\"?"
+            )
+            distractor_pool = [s for s in all_snippets if s.lower() != _trim_opt(correct_opt).lower()]
+        else:
+            # Find a meaningful capitalized or multi-char keyword in the sentence to quiz on
+            words_in_sent = [
+                w for w in re.findall(r"\b[A-Za-z][A-Za-z0-9-]{3,}\b", sent)
+                if w.lower() not in _SYNTH_STOP_TERMS and w.lower() not in clean_topic.lower()
+            ]
+            if words_in_sent:
+                target_word = max(words_in_sent, key=len)
+                masked = re.sub(rf"\b{re.escape(target_word)}\b", "______", sent, count=1)
+                if masked != sent:
+                    q_text = (
+                        f"Based on your {clean_topic} notes, which term correctly fills in the blank?\n"
+                        f"\"{masked}\""
+                    )
+                    correct_opt = target_word
+                    distractor_pool = [t for t in candidate_terms if t.lower() != target_word.lower()]
+
+            if not q_text:
+                q_text = f"Which statement about {clean_topic} is directly supported by your study notes?"
+                correct_opt = sent
+                distractor_pool = list(generic_distractors)
+
+        options = _build_4_options(correct_opt, distractor_pool)
+        if not options:
+            continue
+
+        q_key = q_text.strip().lower()
+        if q_key in seen_q_texts:
+            continue
+        seen_q_texts.add(q_key)
+
+        results.append({
+            "topic": clean_topic,
+            "subject": clean_subject,
+            "question_text": q_text,
+            "options": options,
+            "correct_answer": _trim_opt(correct_opt),
+            "hint": f"Review the section on {clean_topic} in {citation}.",
+            "explanation": f"From your notes ({citation}): {sent}",
+            "source_citation": citation,
+        })
+
+    # If notes had very few usable sentences, generate distinct verification templates over available entries
+    extra_templates = [
+        ("In the context of {topic}, which statement is supported by {citation}?", "Check {citation} in your {subject} notes."),
+        ("Reviewing {topic} ({subject}), which key note detail matches your uploaded material?", "Re-read the summary in {citation}."),
+        ("Which point accurately summarizes an aspect of {topic} recorded in your {subject} notes?", "Verify the core line in {citation}."),
+        ("For {subject} revision on {topic}, which option reflects what your study notes state?", "Look back at {citation} for the exact note."),
+        ("When studying {topic} from {citation}, which statement aligns directly with the document?", "Focus on the facts stated in {citation}."),
+    ]
+    tmpl_idx = 0
+    entry_idx = 0
+    max_attempts = max(1, len(cleaned_entries)) * len(extra_templates)
+    attempts = 0
+    while len(results) < target and cleaned_entries and attempts < max_attempts:
+        attempts += 1
+        _, sent, citation = cleaned_entries[entry_idx % len(cleaned_entries)]
+        q_tmpl, h_tmpl = extra_templates[tmpl_idx % len(extra_templates)]
+        entry_idx += 1
+        if entry_idx % len(cleaned_entries) == 0:
+            tmpl_idx += 1
+        q_text = q_tmpl.format(topic=clean_topic, subject=clean_subject, citation=citation)
+        if q_text.strip().lower() in seen_q_texts:
+            tmpl_idx += 1
+            continue
+        options = _build_4_options(sent, generic_distractors)
+        if not options:
+            continue
+        seen_q_texts.add(q_text.strip().lower())
+        results.append({
+            "topic": clean_topic,
+            "subject": clean_subject,
+            "question_text": q_text,
+            "options": options,
+            "correct_answer": _trim_opt(sent),
+            "hint": h_tmpl.format(topic=clean_topic, subject=clean_subject, citation=citation),
+            "explanation": f"From your notes ({citation}): {sent}",
+            "source_citation": citation,
+        })
+
+    return results[:target]
+
+
+def top_up_questions_with_notes(
+    existing_questions: Optional[List[Dict[str, Any]]],
+    supplemental_questions: Optional[List[Dict[str, Any]]],
+    topic: Optional[str],
+    context: str,
+    subject: Optional[str] = None,
+    num_questions: int = 5,
+    allow_synthetic: bool = True,
+) -> tuple:
+    """Merge existing/seed questions and top up to `num_questions` with note-grounded questions.
+
+    Returns (combined_questions, used_synthetic_fallback).
+    """
+    target = max(1, num_questions)
+    combined: List[Dict[str, Any]] = []
+    seen = set()
+
+    def _add_unique(items: Optional[List[Dict[str, Any]]]) -> None:
+        for q in items or []:
+            if not isinstance(q, dict):
+                continue
+            q_text = str(q.get("question_text") or q.get("question") or "").strip()
+            if not q_text:
+                continue
+            key = q_text.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            combined.append(q)
+            if len(combined) >= target:
+                return
+
+    _add_unique(existing_questions)
+    if len(combined) < target:
+        _add_unique(supplemental_questions)
+
+    used_synthetic = False
+    if len(combined) < target and allow_synthetic and context and str(context).strip():
+        synthesized = synthesize_questions_from_context(
+            topic=topic,
+            context=context,
+            subject=subject,
+            num_questions=target,
+        )
+        before_len = len(combined)
+        _add_unique(synthesized)
+        if len(combined) > before_len:
+            used_synthetic = True
+
+    return combined[:target], used_synthetic
 
 
 def get_cached_pool(key: str) -> List[Dict[str, Any]]:
-    """Retrieve questions from Redis if available."""
-    if not redis_client:
-        return []
-    try:
-        data = redis_client.get(key)
-        if data:
-            val = json.loads(data)
-            if isinstance(val, list) and len(val) > 0:
-                return val
-    except Exception as e:
-        logger.warning(f"Error reading from Redis key {key}: {e}")
+    """Retrieve questions from Redis, falling back to in-memory cache if Redis is unavailable."""
+    redis_ok = False
+    if redis_client:
+        try:
+            data = redis_client.get(key)
+            redis_ok = True
+            if data:
+                val = json.loads(data)
+                if isinstance(val, list) and len(val) > 0:
+                    return val
+        except Exception as e:
+            logger.warning(f"Error reading from Redis key {key}: {e}")
+
+    if not redis_ok:
+        now = time.time()
+        with _MEMORY_CACHE_LOCK:
+            entry = _MEMORY_POOL_CACHE.get(key)
+            if entry:
+                expires_at, val = entry
+                if expires_at > now and isinstance(val, list) and len(val) > 0:
+                    return list(val)
+                _MEMORY_POOL_CACHE.pop(key, None)
     return []
 
 
 def save_cached_pool(key: str, questions: List[Dict[str, Any]], ttl: int = 86400 * 7):
-    """Save questions to Redis with a 7-day TTL."""
-    if not redis_client or not questions:
+    """Save questions to Redis (and in-memory cache if Redis is unavailable) with a 7-day TTL."""
+    if not questions:
         return
-    try:
-        redis_client.setex(key, ttl, json.dumps(questions))
-    except Exception as e:
-        logger.warning(f"Error saving to Redis key {key}: {e}")
+    saved_to_redis = False
+    if redis_client:
+        try:
+            redis_client.setex(key, ttl, json.dumps(questions))
+            saved_to_redis = True
+        except Exception as e:
+            logger.warning(f"Error saving to Redis key {key}: {e}")
+
+    if not saved_to_redis:
+        with _MEMORY_CACHE_LOCK:
+            if len(_MEMORY_POOL_CACHE) >= _MEMORY_CACHE_MAX_KEYS:
+                oldest_key = next(iter(_MEMORY_POOL_CACHE))
+                _MEMORY_POOL_CACHE.pop(oldest_key, None)
+            _MEMORY_POOL_CACHE[key] = (time.time() + ttl, list(questions))
 
 
 def seed_all_curated_pools():

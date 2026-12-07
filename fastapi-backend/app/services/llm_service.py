@@ -3,6 +3,7 @@ import os
 import json
 import logging
 import re
+import time
 from typing import List, Dict, Optional
 
 from dotenv import load_dotenv
@@ -19,7 +20,19 @@ class LLMService:
 
     def __init__(self):
         self.provider = os.getenv("LLM_PROVIDER", "gemini").lower()
+        self._cooldown_until: float = 0.0
         self.llm = self._initialize_llm()
+
+    def is_in_cooldown(self) -> bool:
+        return time.time() < getattr(self, "_cooldown_until", 0.0)
+
+    def note_timeout_failure(self) -> None:
+        self._cooldown_until = time.time() + 20.0
+
+    def _note_transient_failure(self, exc: Exception) -> None:
+        msg = str(exc or "").upper()
+        if any(code in msg for code in ("503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED")):
+            self._cooldown_until = time.time() + 20.0
 
     # ============================================================
     # INITIALIZE GEMINI
@@ -52,14 +65,34 @@ class LLMService:
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
 
+            model_name = os.getenv("GEMINI_LLM_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
             logger.info(
-                "Initializing Gemini with gemini-3.5-flash-lite..."
+                f"Initializing Gemini with {model_name}..."
             )
 
             llm = ChatGoogleGenerativeAI(
-                model="gemini-3.5-flash-lite",
+                model=model_name,
                 google_api_key=gemini_key,
+                timeout=12,
+                max_retries=0,
             )
+
+            # ChatGoogleGenerativeAI builds genai.Client without forwarding timeout/max_retries,
+            # which leaves google-genai's 5-attempt exponential backoff active (~30-60s on 503).
+            # Configure 1-attempt fast failure with a 12s HTTP deadline directly on the client.
+            try:
+                from google import genai
+                from google.genai import types
+
+                llm.client = genai.Client(
+                    api_key=gemini_key,
+                    http_options=types.HttpOptions(
+                        timeout=12000,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
+                )
+            except Exception as client_err:
+                logger.warning(f"Could not apply fast Gemini HTTP options: {client_err}")
 
             logger.info(
                 "Gemini initialized successfully."
@@ -318,7 +351,7 @@ class LLMService:
         # Limit context size for fast generation
         # --------------------------------------------------------
 
-        max_chars = min(10000, max(3500, num_questions * 1000))
+        max_chars = min(7000, max(2800, num_questions * 700))
         if len(context_text) > max_chars:
             logger.info(
                 f"Context exceeds {max_chars} characters. "
@@ -429,6 +462,7 @@ STUDY MATERIAL:
             )
 
             response = self.llm.invoke(prompt)
+            self._cooldown_until = 0.0
 
             logger.info(
                 "Gemini response received."
@@ -580,6 +614,7 @@ STUDY MATERIAL:
             return valid_questions
 
         except Exception as e:
+            self._note_transient_failure(e)
             logger.error(
                 f"Gemini question generation failed: {e}",
                 exc_info=True
@@ -605,7 +640,7 @@ STUDY MATERIAL:
             return []
 
         context_text = context_text.strip()
-        max_chars = min(10000, max(3500, num_questions * 1000))
+        max_chars = min(7000, max(2800, num_questions * 700))
         if len(context_text) > max_chars:
             context_text = context_text[:max_chars]
 
@@ -666,6 +701,7 @@ STUDY MATERIAL:
 
         try:
             response = self.llm.invoke(prompt)
+            self._cooldown_until = 0.0
             content = self._extract_response_text(response)
             raw_questions = self._extract_json_array(content)
             if not raw_questions:
@@ -781,6 +817,7 @@ The JSON must contain exactly these fields:
 '''
         try:
             response = self.llm.invoke(prompt)
+            self._cooldown_until = 0.0
             content = self._extract_response_text(response)
             evaluation = self._extract_json_object(content)
             if evaluation is None:
@@ -824,6 +861,7 @@ The JSON must contain exactly this field:
 '''
         try:
             response = self.llm.invoke(prompt)
+            self._cooldown_until = 0.0
             content = self._extract_response_text(response)
             result = self._extract_json_object(content)
             if result is None:

@@ -249,22 +249,20 @@ def process_pdf_task(
         # 9. Store knowledge chunks
         # ----------------------------------------------------
 
-        for chunk, embedding in zip(
-            chunks,
-            embeddings,
-        ):
-
-            knowledge_chunk = KnowledgeChunk(
+        knowledge_chunks = [
+            KnowledgeChunk(
                 student_id=student_uuid,
                 document_id=document.document_id,
                 text_content=chunk,
                 topic_tags=[],
                 embedding=embedding,
             )
-
-            db.add(
-                knowledge_chunk
+            for chunk, embedding in zip(
+                chunks,
+                embeddings,
             )
+        ]
+        db.add_all(knowledge_chunks)
 
         # ----------------------------------------------------
         # 10. Commit
@@ -301,8 +299,8 @@ def process_pdf_task(
 
         # Pre-warm question pool asynchronously after DB commit
         try:
-            from app.services.question_pool_service import prewarm_document_pool
-            prewarm_document_pool(str(document.document_id), str(student_uuid))
+            from app.services.question_pool_service import schedule_document_prewarm
+            schedule_document_prewarm(str(student_uuid), [str(document.document_id)])
         except Exception as warm_err:
             logger.warning("Question pool pre-warm skipped: %s", warm_err)
 

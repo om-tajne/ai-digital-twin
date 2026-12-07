@@ -18,6 +18,13 @@ import VivaResultsView from '../components/VivaResultsView.jsx'
 import { computeVivaResultsSummary } from '../utils/vivaUtils.js'
 import { FASTAPI_URL } from '../config.js'
 import { authFetch } from '../utils/authFetch'
+import {
+  TARGETED_PRACTICE_COUNT,
+  consumeOrFetchTargetedPractice,
+  getCachedPrefetchedPractice,
+  invalidatePrefetchedPractice,
+  warmDocumentsInBackend,
+} from '../utils/practicePrefetch'
 
 const API_URL = FASTAPI_URL
 
@@ -811,18 +818,46 @@ export default function TestPage() {
     rawTargetSubject && rawTargetSubject.toLowerCase() !== 'general'
       ? rawTargetSubject
       : ''
-  const [targetStatus, setTargetStatus] = useState(
-    targetTopic ? 'loading' : 'idle'
+
+  const formatTargetedQuestions = (rawQuestions) =>
+    normalizeGeneratedQuestions(rawQuestions)
+      .filter(
+        (question) =>
+          Array.isArray(question.options) && question.options.length >= 2
+      )
+      .map((question) => ({
+        ...question,
+        category: targetTopic,
+        subjectName: targetSubject || question.subjectName || 'General',
+      }))
+      .slice(0, TARGETED_PRACTICE_COUNT)
+
+  const [initialPrefetchedQuestions] = useState(() => {
+    const sid = user?.student_id || user?.id
+    const cached =
+      targetTopic && sid
+        ? getCachedPrefetchedPractice(sid, targetTopic, targetSubject)
+        : null
+    const formatted = cached ? formatTargetedQuestions(cached.questions) : []
+    return formatted.length ? formatted : null
+  })
+
+  const consumedInitialPrefetchRef = useRef(false)
+
+  const [targetStatus, setTargetStatus] = useState(() =>
+    initialPrefetchedQuestions ? 'idle' : targetTopic ? 'loading' : 'idle'
   )
   const [targetError, setTargetError] = useState('')
   const [masterySaveError, setMasterySaveError] = useState('')
   const targetRunKey = useRef('')
 
-  const [sessionState, setSessionState] =
-    useState('setup')
+  const [sessionState, setSessionState] = useState(() =>
+    initialPrefetchedQuestions ? 'quiz' : 'setup'
+  )
 
-  const [mode, setMode] =
-    useState(null)
+  const [mode, setMode] = useState(() =>
+    initialPrefetchedQuestions ? 'quiz' : null
+  )
 
   const [
     selectedSubjects,
@@ -846,8 +881,9 @@ export default function TestPage() {
     setCustomGuidelines,
   ] = useState('')
 
-  const [questions, setQuestions] =
-    useState([])
+  const [questions, setQuestions] = useState(
+    () => initialPrefetchedQuestions || []
+  )
 
   const [
     currentQuestionIndex,
@@ -860,7 +896,7 @@ export default function TestPage() {
   const [
     sessionStartedAt,
     setSessionStartedAt,
-  ] = useState(null)
+  ] = useState(() => (initialPrefetchedQuestions ? Date.now() : null))
 
   const [
     sessionCompletedAt,
@@ -1037,6 +1073,12 @@ export default function TestPage() {
           }))
 
         setUploadedDocuments(normalizedDocuments)
+        if (!searchParams.get('topic') && normalizedDocuments.length) {
+          warmDocumentsInBackend(
+            studentId,
+            normalizedDocuments.map((d) => d.document_id)
+          )
+        }
 
         const querySub = searchParams.get('subject')?.toLowerCase()
         const queryTop = searchParams.get('topic')?.toLowerCase()
@@ -1203,47 +1245,15 @@ export default function TestPage() {
     setTargetStatus('loading')
     setTargetError('')
 
-    const label = targetSubject
-      ? `${targetTopic} (${targetSubject})`
-      : targetTopic
-
     try {
-      // No document_ids on purpose: the backend then retrieves the chunks
-      // most relevant to this topic from ALL of the student's notes.
-      const response = await authFetch(`${API_URL}/api/v1/tests/generate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          student_id: studentId,
-          topic: targetTopic,
-          num_questions: questionCount,
-          guidelines:
-            `Targeted practice on "${label}". Every question MUST be about ${targetTopic} only - ` +
-            `do not ask about any other topic. Mix conceptual and application questions to expose gaps.`,
-        }),
+      const data = await consumeOrFetchTargetedPractice({
+        studentId,
+        topic: targetTopic,
+        subject: targetSubject,
+        numQuestions: TARGETED_PRACTICE_COUNT,
       })
 
-      const data = await response.json().catch(() => ({}))
-
-      if (!response.ok) {
-        throw new Error(
-          data?.detail ||
-            data?.message ||
-            `Practice generation failed: ${response.status}`
-        )
-      }
-
-      const generated = normalizeGeneratedQuestions(data?.questions)
-        .filter(
-          (question) =>
-            Array.isArray(question.options) && question.options.length >= 2
-        )
-        // Tag with the topic being practised so mastery updates the right row
-        .map((question) => ({
-          ...question,
-          category: targetTopic,
-          subjectName: targetSubject || question.subjectName || 'General',
-        }))
+      const generated = formatTargetedQuestions(data?.questions)
 
       if (!generated.length) {
         throw new Error(
@@ -1251,7 +1261,7 @@ export default function TestPage() {
         )
       }
 
-      setQuestions(generated.slice(0, questionCount))
+      setQuestions(generated)
       setAnswers({})
       setCurrentQuestionIndex(0)
       setQuizResults(null)
@@ -1286,6 +1296,12 @@ export default function TestPage() {
     if (targetRunKey.current === runKey) return
     targetRunKey.current = runKey
 
+    if (initialPrefetchedQuestions && !consumedInitialPrefetchRef.current) {
+      consumedInitialPrefetchRef.current = true
+      invalidatePrefetchedPractice(studentId, targetTopic, targetSubject)
+      return
+    }
+
     startTargetedPractice()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetTopic, targetSubject, user?.student_id, user?.id])
@@ -1305,8 +1321,15 @@ export default function TestPage() {
 
   const toggleSubject = (documentId) => {
     setGenerationError('')
+    const isRemoving = selectedSubjects.includes(documentId)
+    if (!isRemoving) {
+      const studentId = user?.student_id || user?.id
+      if (studentId) {
+        warmDocumentsInBackend(studentId, [documentId])
+      }
+    }
     setSelectedSubjects((previous) =>
-      previous.includes(documentId)
+      isRemoving
         ? previous.filter((id) => id !== documentId)
         : [...previous, documentId]
     )

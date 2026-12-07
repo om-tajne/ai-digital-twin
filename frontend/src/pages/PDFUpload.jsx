@@ -12,6 +12,7 @@ const PDFUpload = () => {
   const [subject, setSubject] = useState("");
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [progressText, setProgressText] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [existingDocuments, setExistingDocuments] = useState([]);
@@ -129,6 +130,7 @@ const PDFUpload = () => {
   const handleUpload = async () => {
     setError("");
     setMessage("");
+    setProgressText("Uploading PDF to server...");
 
     if (!subject.trim()) {
       setError("Please enter the subject name.");
@@ -181,7 +183,7 @@ const PDFUpload = () => {
       }
 
       if (data.status === "queued" && data.task_id) {
-        setMessage(
+        setProgressText(
           `PDF "${data.filename}" queued for AI extraction & embedding...`
         );
         const finalStatus = await pollPdfTaskStatus(
@@ -190,7 +192,7 @@ const PDFUpload = () => {
           {
             onStatus: (st) => {
               if (st.status === "processing") {
-                setMessage(
+                setProgressText(
                   `Processing "${data.filename}" — indexing knowledge chunks...`
                 );
               }
@@ -201,6 +203,7 @@ const PDFUpload = () => {
         const chunkMsg = chunkCount
           ? ` (${chunkCount} AI knowledge chunks indexed)`
           : "";
+        setProgressText("");
         setMessage(
           `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
         );
@@ -208,6 +211,7 @@ const PDFUpload = () => {
         const chunkMsg = data.chunks_created
           ? ` (${data.chunks_created} AI knowledge chunks indexed)`
           : "";
+        setProgressText("");
         setMessage(
           `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
         );
@@ -222,6 +226,7 @@ const PDFUpload = () => {
     } catch (err) {
       setError(err.message || "Something went wrong while uploading.");
     } finally {
+      setProgressText("");
       setUploading(false);
     }
   };
@@ -408,7 +413,8 @@ const PDFUpload = () => {
                   <div>
                     <div className="fw-semibold">Processing PDF...</div>
                     <small className="text-muted">
-                      Extracting text, chunking content, and indexing AI knowledge embeddings.
+                      {progressText ||
+                        "Extracting text, chunking content, and indexing AI knowledge embeddings."}
                     </small>
                   </div>
                 </div>

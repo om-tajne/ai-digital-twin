@@ -72,7 +72,7 @@ const q = (s) => `"${s}"`;
 const services = [
   'npm --prefix node-backend run dev',
   `cd fastapi-backend && ${python} -m uvicorn app.main:app --port 8000 --reload`,
-  `cd fastapi-backend && ${python} -m celery -A worker.celery_app worker --loglevel=info --pool=solo`,
+  `cd fastapi-backend && ${python} -m celery -A worker.celery_app worker --loglevel=info --pool=solo --without-mingle --without-gossip`,
   'npm --prefix frontend run dev',
 ];
 const child = spawn(

@@ -8,7 +8,7 @@ import logging
 import json
 import random
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import threading
 from datetime import date, datetime, timezone
@@ -55,7 +55,7 @@ from app.services.mastery_service import update_mastery_score
 from app.services.struggle_data_service import get_struggle_input_data
 from app.services.struggle_service import get_top_struggles
 from app.services.llm_service import get_llm_service
-from app.services.rag_service import retrieve_relevant_chunks
+from app.services.rag_service import retrieve_relevant_chunks, retrieve_topic_chunks_fast
 
 from worker.celery_app import celery_app
 from worker.tasks import process_chunk_embedding, process_pdf_task
@@ -87,7 +87,7 @@ def _has_active_celery_worker() -> bool:
     if os.getenv("CELERY_ALWAYS_QUEUE", "").strip().lower() in ("1", "true", "yes"):
         return True
     try:
-        ping = celery_app.control.inspect(timeout=0.4).ping()
+        ping = celery_app.control.inspect(timeout=0.15).ping()
         return bool(ping)
     except Exception:
         return False
@@ -249,9 +249,18 @@ class GenerateTestRequest(BaseModel):
     document_ids: Optional[List[str]] = None
     document_id: Optional[str] = None
     topic: Optional[str] = None
+    subject: Optional[str] = None
     num_questions: int = 5
     guidelines: Optional[str] = None
     mode: Optional[str] = "quiz"
+    fast_start: bool = False
+    cache_only: bool = False
+
+
+class PrewarmRequest(BaseModel):
+    student_id: str
+    topics: Optional[List[Any]] = None
+    document_ids: Optional[List[str]] = None
 
 
 # ============================================================
@@ -456,6 +465,12 @@ def update_mastery(
 
     db.commit()
     db.refresh(mastery)
+
+    try:
+        from app.services.question_pool_service import schedule_topic_prewarm
+        schedule_topic_prewarm(str(student_id), [(mastery.topic, mastery.subject)])
+    except Exception:
+        pass
 
     return {
         "mastery_id": str(mastery.mastery_id),
@@ -1084,6 +1099,15 @@ def submit_test(
 
     db.commit()
 
+    try:
+        from app.services.question_pool_service import schedule_topic_prewarm
+        schedule_topic_prewarm(
+            str(test.student_id),
+            [(q.topic, test.subject) for q in test.questions],
+        )
+    except Exception:
+        pass
+
     return {
         "success": True,
         "test_id": str(test.test_id),
@@ -1126,6 +1150,12 @@ def get_documents(
         )
         .all()
     )
+
+    try:
+        from app.services.question_pool_service import schedule_document_prewarm
+        schedule_document_prewarm(str(student_uuid), [str(d.document_id) for d in docs[:5]])
+    except Exception:
+        pass
 
     return {
         "documents": [
@@ -1290,7 +1320,20 @@ def get_student_struggles(
         if redis_client:
             cached = redis_client.get(cache_key)
             if cached:
-                return json.loads(cached)
+                cached_result = json.loads(cached)
+                try:
+                    from app.services.question_pool_service import schedule_topic_prewarm
+                    schedule_topic_prewarm(
+                        str(student_uuid),
+                        [
+                            (item.get("topic"), item.get("subject"))
+                            for item in (cached_result.get("top_struggles") or [])
+                            if isinstance(item, dict) and item.get("topic")
+                        ],
+                    )
+                except Exception:
+                    pass
+                return cached_result
     except Exception as cache_err:
         logger.warning(f"Redis cache lookup for struggles failed: {cache_err}")
 
@@ -1315,6 +1358,15 @@ def get_student_struggles(
             redis_client.setex(cache_key, 3600, json.dumps(result))
     except Exception as save_err:
         logger.warning(f"Failed to cache struggles: {save_err}")
+
+    try:
+        from app.services.question_pool_service import schedule_topic_prewarm
+        schedule_topic_prewarm(
+            str(student_uuid),
+            [(s.get("topic"), s.get("subject")) for s in struggles if s.get("topic")],
+        )
+    except Exception:
+        pass
 
     return result
 
@@ -2494,6 +2546,37 @@ def _select_chunks_for_document(
     return [valid_texts[i] for i in top_indices]
 
 
+@router.post("/tests/prewarm")
+def prewarm_tests(
+    req: PrewarmRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Non-blocking background pre-warming for struggle topics and uploaded documents."""
+    student_uuid = assert_student_access(db, current_student, req.student_id)
+    from app.services.question_pool_service import (
+        schedule_document_prewarm,
+        schedule_topic_prewarm,
+    )
+
+    queued_topics = (
+        schedule_topic_prewarm(str(student_uuid), req.topics)
+        if req.topics
+        else []
+    )
+    queued_documents = (
+        schedule_document_prewarm(str(student_uuid), req.document_ids)
+        if req.document_ids
+        else []
+    )
+    return {
+        "success": True,
+        "student_id": str(student_uuid),
+        "queued_topics": queued_topics,
+        "queued_documents": queued_documents,
+    }
+
+
 @router.post("/tests/generate")
 def generate_test(
     req: GenerateTestRequest,
@@ -2512,6 +2595,7 @@ def generate_test(
 
     context_parts: List[str] = []
     topic_fallback: Optional[List[dict]] = None
+    inflight_prewarm_still_running = False
 
     def _fallback_response():
         return {
@@ -2647,6 +2731,17 @@ def generate_test(
         except Exception as pool_err:
             logger.warning(f"Fast pool lookup skipped: {pool_err}")
 
+        if req.cache_only:
+            return {
+                "success": False,
+                "cache_miss": True,
+                "student_id": str(student_uuid),
+                "topic": req.topic,
+                "num_questions": req.num_questions,
+                "document_ids": document_ids,
+                "questions": [],
+            }
+
         for document in documents:
             valid_texts = doc_chunks_map.get(str(document.document_id), [])
             if valid_texts:
@@ -2664,16 +2759,164 @@ def generate_test(
     # ========================================================
 
     elif req.topic:
+        from app.services.question_pool_service import (
+            build_targeted_guidelines,
+            is_default_targeted_guidelines,
+            sample_questions_for_topic,
+            wait_for_inflight_topic_prewarm,
+        )
 
+        use_canonical = is_default_targeted_guidelines(req.guidelines)
+        llm_ready = bool(getattr(llm, "llm", None))
+        min_fast_needed = min(5, req.num_questions)
+
+        # 1. FAST PATH FIRST (< 5ms): check student's cached topic pool & doc pools
+        #    BEFORE touching embeddings or pgvector!
+        try:
+            fast_topic = sample_questions_for_topic(
+                str(student_uuid),
+                req.topic,
+                req.num_questions,
+                min_questions=min_fast_needed,
+                include_curated=False,
+                guidelines=req.guidelines,
+            )
+            if fast_topic and len(fast_topic) >= min_fast_needed:
+                logger.info(f"Serving {len(fast_topic)} instant questions for topic '{req.topic}'.")
+                return {
+                    "success": True,
+                    "student_id": str(student_uuid),
+                    "topic": req.topic,
+                    "num_questions": req.num_questions,
+                    "document_ids": [],
+                    "questions": fast_topic,
+                }
+        except Exception as topic_pool_err:
+            logger.warning(f"Topic pool lookup skipped: {topic_pool_err}")
+
+        # 2. If cache_only, stop here without blocking or calling LLM
+        if req.cache_only:
+            curated_only = None
+            has_student_chunks = (
+                db.query(KnowledgeChunk.chunk_id)
+                .filter(KnowledgeChunk.student_id == student_uuid)
+                .first()
+                is not None
+            )
+            if not has_student_chunks or not llm_ready:
+                try:
+                    curated_only = sample_questions_for_topic(
+                        str(student_uuid),
+                        req.topic,
+                        req.num_questions,
+                        min_questions=min_fast_needed,
+                        include_curated=True,
+                        guidelines=req.guidelines,
+                    )
+                except Exception:
+                    curated_only = None
+            if curated_only:
+                return {
+                    "success": True,
+                    "student_id": str(student_uuid),
+                    "topic": req.topic,
+                    "num_questions": req.num_questions,
+                    "document_ids": [],
+                    "questions": curated_only,
+                }
+            return {
+                "success": False,
+                "cache_miss": True,
+                "student_id": str(student_uuid),
+                "topic": req.topic,
+                "num_questions": req.num_questions,
+                "document_ids": [],
+                "questions": [],
+            }
+
+        # 3. If a background pre-warm is already running for this topic, share its result briefly
+        if use_canonical:
+            inflight_prewarm_still_running = bool(
+                wait_for_inflight_topic_prewarm(str(student_uuid), req.topic, req.guidelines, timeout=3.5)
+            )
+            try:
+                warmed_topic = sample_questions_for_topic(
+                    str(student_uuid),
+                    req.topic,
+                    req.num_questions,
+                    min_questions=min_fast_needed,
+                    include_curated=False,
+                    guidelines=req.guidelines,
+                )
+                if warmed_topic and len(warmed_topic) >= min_fast_needed:
+                    logger.info(f"Serving {len(warmed_topic)} pre-warmed questions for topic '{req.topic}'.")
+                    return {
+                        "success": True,
+                        "student_id": str(student_uuid),
+                        "topic": req.topic,
+                        "num_questions": req.num_questions,
+                        "document_ids": [],
+                        "questions": warmed_topic,
+                    }
+            except Exception:
+                pass
+
+        # 3. Quick check (< 1ms): if student has no uploaded chunks or LLM isn't ready, serve curated fast
+        has_student_chunks = (
+            db.query(KnowledgeChunk.chunk_id)
+            .filter(KnowledgeChunk.student_id == student_uuid)
+            .first()
+            is not None
+        )
+        if not has_student_chunks or not llm_ready:
+            try:
+                curated_topic = sample_questions_for_topic(
+                    str(student_uuid),
+                    req.topic,
+                    req.num_questions,
+                    min_questions=min_fast_needed,
+                    include_curated=True,
+                    guidelines=req.guidelines,
+                )
+                if curated_topic and len(curated_topic) >= min_fast_needed:
+                    logger.info(f"Serving {len(curated_topic)} curated questions for topic '{req.topic}'.")
+                    return {
+                        "success": True,
+                        "student_id": str(student_uuid),
+                        "topic": req.topic,
+                        "num_questions": req.num_questions,
+                        "document_ids": [],
+                        "questions": curated_topic,
+                    }
+            except Exception:
+                pass
+
+        # 4. Fast SQL keyword retrieval first (0 external embedding API calls), subject-doc then vector RAG fallback
         retrieved_texts: List[str] = []
         retrieval_failed = False
         try:
-            chunks = retrieve_relevant_chunks(
+            chunks = retrieve_topic_chunks_fast(
                 db=db,
                 student_id=student_uuid,
-                query=req.topic,
-                top_k=10,
+                topic=req.topic,
+                subject=req.subject,
+                top_k=5,
             )
+            if not chunks:
+                from app.services.rag_service import retrieve_subject_chunks_fast
+                chunks = retrieve_subject_chunks_fast(
+                    db=db,
+                    student_id=student_uuid,
+                    subject=req.subject,
+                    top_k=5,
+                )
+            if not chunks:
+                chunks = retrieve_relevant_chunks(
+                    db=db,
+                    student_id=student_uuid,
+                    query=req.topic,
+                    top_k=6,
+                )
             retrieved_texts = [
                 c.text_content
                 for c in (chunks or [])
@@ -2686,32 +2929,18 @@ def generate_test(
                 exc_info=True,
             )
 
-        llm_ready = bool(getattr(llm, "llm", None))
-        allow_curated_topic = not (bool(retrieved_texts) and llm_ready)
-
-        # FAST PATH: matching student cached pool or curated fallback when no uploaded chunks apply
+        # Last-resort curated fallback only if retrieval or LLM fails
         try:
-            from app.services.question_pool_service import sample_questions_for_topic
-            fast_topic = sample_questions_for_topic(
+            topic_fallback = sample_questions_for_topic(
                 str(student_uuid),
                 req.topic,
                 req.num_questions,
-                include_curated=allow_curated_topic,
+                min_questions=1,
+                include_curated=True,
                 guidelines=req.guidelines,
             )
-            if fast_topic and len(fast_topic) >= min(5, req.num_questions):
-                logger.info(f"Serving {len(fast_topic)} instant questions for topic '{req.topic}'.")
-                return {
-                    "success": True,
-                    "student_id": str(student_uuid),
-                    "topic": req.topic,
-                    "num_questions": req.num_questions,
-                    "document_ids": [],
-                    "questions": fast_topic,
-                }
-            topic_fallback = fast_topic or None
-        except Exception as topic_pool_err:
-            logger.warning(f"Topic pool lookup skipped: {topic_pool_err}")
+        except Exception:
+            topic_fallback = None
 
         if retrieval_failed:
             if topic_fallback:
@@ -2787,47 +3016,122 @@ def generate_test(
     # ========================================================
 
     is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
+    effective_guidelines = req.guidelines
+    if req.topic and not document_ids and not (req.guidelines and req.guidelines.strip()):
+        from app.services.question_pool_service import build_targeted_guidelines
+        effective_guidelines = build_targeted_guidelines(req.topic, req.subject)
 
-    try:
-        if is_viva_mode and hasattr(llm, "generate_viva_questions"):
-            questions = llm.generate_viva_questions(
-                context,
-                req.num_questions,
-                guidelines=req.guidelines,
-            )
-            if not questions:
-                questions = llm.generate_test_questions(
-                    context,
-                    req.num_questions,
-                    guidelines=req.guidelines,
-                )
-        else:
-            questions = llm.generate_test_questions(
-                context,
-                req.num_questions,
-                guidelines=req.guidelines,
-            )
+    gen_num_questions = (
+        5
+        if (req.fast_start and req.topic and not document_ids and req.num_questions > 5)
+        else req.num_questions
+    )
 
-    except Exception as exc:
-
-        logger.exception(
-            "Test question generation failed"
+    default_subject = None
+    if document_ids and "documents" in locals() and len(documents) == 1:
+        d = documents[0]
+        default_subject = d.subject or (d.filename[:-4] if d.filename and d.filename.lower().endswith(".pdf") else d.filename)
+    elif req.topic:
+        default_subject = (
+            req.subject.strip()
+            if req.subject and req.subject.strip() and req.subject.strip().lower() != "general"
+            else req.topic
         )
 
-        if topic_fallback:
-            return _fallback_response()
+    questions: List[dict] = []
+    used_synthetic_fallback = False
+    min_cacheable_count = min(5, gen_num_questions)
 
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"Test generation failed: {exc}"
-            ),
-        ) from exc
+    def _run_note_fallback(existing_questions: Optional[List[dict]] = None) -> tuple:
+        from app.services.question_pool_service import top_up_questions_with_notes
+        return top_up_questions_with_notes(
+            existing_questions=existing_questions,
+            supplemental_questions=topic_fallback,
+            topic=req.topic or default_subject,
+            context=context,
+            subject=default_subject,
+            num_questions=gen_num_questions,
+            allow_synthetic=not is_viva_mode,
+        )
+
+    in_cooldown = bool(
+        req.fast_start
+        and not is_viva_mode
+        and (
+            inflight_prewarm_still_running
+            or (getattr(llm, "is_in_cooldown", None) and llm.is_in_cooldown())
+        )
+    )
+
+    if in_cooldown:
+        logger.info("Skipping duplicate/cooldown LLM wait; serving note-grounded fallback instantaneously.")
+        questions, used_synthetic_fallback = _run_note_fallback()
+    else:
+        try:
+            if is_viva_mode and hasattr(llm, "generate_viva_questions"):
+                questions = llm.generate_viva_questions(
+                    context,
+                    gen_num_questions,
+                    guidelines=effective_guidelines,
+                )
+                if not questions:
+                    questions = llm.generate_test_questions(
+                        context,
+                        gen_num_questions,
+                        guidelines=effective_guidelines,
+                    )
+            elif req.fast_start:
+                from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
+                executor = ThreadPoolExecutor(max_workers=1)
+                fut = executor.submit(
+                    llm.generate_test_questions,
+                    context,
+                    gen_num_questions,
+                    effective_guidelines,
+                )
+                try:
+                    questions = fut.result(timeout=4.0)
+                except FuturesTimeoutError:
+                    logger.warning(
+                        f"Fast-start LLM exceeded 4.0s for topic '{req.topic}'; serving note-grounded questions immediately."
+                    )
+                    if getattr(llm, "note_timeout_failure", None):
+                        llm.note_timeout_failure()
+                    questions = []
+                finally:
+                    executor.shutdown(wait=False)
+            else:
+                questions = llm.generate_test_questions(
+                    context,
+                    gen_num_questions,
+                    guidelines=effective_guidelines,
+                )
+
+        except Exception as exc:
+
+            logger.exception(
+                "Test question generation failed"
+            )
+
+            questions, used_synthetic_fallback = _run_note_fallback()
+            if not questions:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Test generation failed: {exc}"
+                    ),
+                ) from exc
+
+    llm_questions = list(questions) if not used_synthetic_fallback else []
+
+    if len(questions) < gen_num_questions:
+        padded_questions, padded_synth = _run_note_fallback(existing_questions=questions)
+        if padded_questions:
+            questions = padded_questions
+            used_synthetic_fallback = used_synthetic_fallback or padded_synth
 
     if not questions:
-        if topic_fallback:
-            return _fallback_response()
-
         raise HTTPException(
             status_code=502,
             detail=(
@@ -2838,43 +3142,36 @@ def generate_test(
             ),
         )
 
-    # Enrich generated questions with subject when a single/clear subject is known
-    default_subject = None
-    if document_ids and "documents" in locals() and len(documents) == 1:
-        d = documents[0]
-        default_subject = d.subject or (d.filename[:-4] if d.filename and d.filename.lower().endswith(".pdf") else d.filename)
-    elif req.topic:
-        default_subject = req.topic
-
     if default_subject:
         questions = [
             {**q, "subject": q.get("subject") or default_subject}
             for q in questions
         ]
 
-    # Cache newly generated questions for instant reuse (strictly scoped by student & guidelines)
-    try:
-        from app.services.question_pool_service import (
-            save_document_question_pool,
-            save_topic_pool,
-        )
-        if document_ids and "documents" in locals() and documents:
-            save_document_question_pool(
-                documents=documents,
-                questions=questions,
-                is_viva_mode=is_viva_mode,
-                guidelines=req.guidelines,
-                student_id=str(student_uuid),
+    # Cache newly generated LLM questions for instant reuse (never persist synthetic or tiny 1-item fallbacks)
+    if llm_questions and len(llm_questions) >= min_cacheable_count and not used_synthetic_fallback:
+        try:
+            from app.services.question_pool_service import (
+                save_document_question_pool,
+                save_topic_pool,
             )
-        elif req.topic and not document_ids and not is_viva_mode:
-            save_topic_pool(
-                str(student_uuid),
-                req.topic,
-                questions,
-                guidelines=req.guidelines,
-            )
-    except Exception as save_err:
-        logger.warning(f"Failed to cache generated questions: {save_err}")
+            if document_ids and "documents" in locals() and documents:
+                save_document_question_pool(
+                    documents=documents,
+                    questions=questions,
+                    is_viva_mode=is_viva_mode,
+                    guidelines=req.guidelines,
+                    student_id=str(student_uuid),
+                )
+            elif req.topic and not document_ids and not is_viva_mode:
+                save_topic_pool(
+                    str(student_uuid),
+                    req.topic,
+                    questions,
+                    guidelines=req.guidelines,
+                )
+        except Exception as save_err:
+            logger.warning(f"Failed to cache generated questions: {save_err}")
 
     return {
         "success": True,
@@ -3044,7 +3341,19 @@ def get_student_revision_plan(
 ):
     assert_student_access(db, current_student, student_id)
     try:
-        return _serialize_revision_payload(get_revision_plan(db, student_id))
+        payload = _serialize_revision_payload(get_revision_plan(db, student_id))
+        try:
+            from app.services.question_pool_service import schedule_topic_prewarm
+            today_items = [
+                (t.get("topic"), t.get("subject"))
+                for t in (payload.get("today_tasks") or [])[:5]
+                if isinstance(t, dict) and t.get("topic")
+            ]
+            if today_items:
+                schedule_topic_prewarm(str(student_id), today_items)
+        except Exception:
+            pass
+        return payload
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
