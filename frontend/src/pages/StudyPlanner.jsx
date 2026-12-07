@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { FASTAPI_API_URL } from "../config";
 import { authFetch, clearStudentSession } from "../utils/authFetch";
+import {
+  prefetchTargetedPractice,
+  warmTopicsInBackend,
+} from "../utils/practicePrefetch";
 
 const API_BASE_URL = FASTAPI_API_URL;
 
@@ -205,6 +209,18 @@ export default function StudyPlanner() {
         setMaxDailyMinutes(result.maxDailyMinutes);
       }
       setPlan(result.plan);
+      const pendingToday = result.plan?.todayTasks || [];
+      if (pendingToday.length) {
+        warmTopicsInBackend(studentId, pendingToday);
+        pendingToday.slice(0, 3).forEach((item) => {
+          prefetchTargetedPractice({
+            studentId,
+            topic: item?.topic,
+            subject: item?.subject,
+            cacheOnly: true,
+          });
+        });
+      }
     } catch (err) {
       console.error("Revision planner fetch error:", err);
 
@@ -229,6 +245,18 @@ export default function StudyPlanner() {
           setMaxDailyMinutes(result.maxDailyMinutes);
         }
         setPlan(result.plan);
+        const pendingToday = result.plan?.todayTasks || [];
+        if (pendingToday.length) {
+          warmTopicsInBackend(studentId, pendingToday);
+          pendingToday.slice(0, 3).forEach((item) => {
+            prefetchTargetedPractice({
+              studentId,
+              topic: item?.topic,
+              subject: item?.subject,
+              cacheOnly: true,
+            });
+          });
+        }
         setError("");
       } catch (err) {
         console.error("Revision planner fetch error:", err);
@@ -365,10 +393,21 @@ export default function StudyPlanner() {
     }
   };
 
-  const practiceTopic = (task) =>
+  const prefetchTaskPractice = (task) => {
+    if (!studentId || !task?.topic) return;
+    prefetchTargetedPractice({
+      studentId,
+      topic: task.topic,
+      subject: task.subject,
+    });
+  };
+
+  const practiceTopic = (task) => {
+    prefetchTaskPractice(task);
     navigate(
       `/test?topic=${encodeURIComponent(task.topic)}&subject=${encodeURIComponent(task.subject)}`
     );
+  };
 
   // ------------------------------------------------------------
   // RENDER
@@ -666,6 +705,9 @@ export default function StudyPlanner() {
                             <button
                               type="button"
                               className="sp-btn-ghost"
+                              onMouseEnter={() => prefetchTaskPractice(task)}
+                              onFocus={() => prefetchTaskPractice(task)}
+                              onTouchStart={() => prefetchTaskPractice(task)}
                               onClick={() => practiceTopic(task)}
                             >
                               <i className="bi bi-lightning-charge-fill me-1" />

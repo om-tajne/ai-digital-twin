@@ -2,6 +2,7 @@ import os
 import math
 import hashlib
 import logging
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import List, Optional
 
 from langchain_core.embeddings import Embeddings
@@ -9,6 +10,7 @@ from langchain_core.embeddings import Embeddings
 logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIM = 1536
+_EMBEDDING_BATCH_TIMEOUT_SEC = float(os.getenv("EMBEDDING_BATCH_TIMEOUT_SEC", "6.0"))
 
 
 class FallbackEmbeddings(Embeddings):
@@ -66,14 +68,14 @@ class EmbeddingService:
         if (self.provider in ["gemini", "google"] or (self.provider == "auto" and gemini_key)) and gemini_key:
             try:
                 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-                model_name = os.getenv("GEMINI_EMBEDDING_MODEL", "text-embedding-004")
+                model_name = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
                 if not model_name.startswith("models/"):
                     model_name = f"models/{model_name}"
+                # Avoid deprecated embedding models that fail with 404
+                if model_name in ("models/embedding-001", "models/text-embedding-004"):
+                    model_name = "models/gemini-embedding-001"
                 logger.info(f"Initializing LangChain GoogleGenerativeAIEmbeddings with model '{model_name}'")
-                model = GoogleGenerativeAIEmbeddings(model=model_name, google_api_key=gemini_key)
-                # Fast validation ping: verify credentials work without delay during request handling
-                model.embed_query("ping")
-                return model
+                return GoogleGenerativeAIEmbeddings(model=model_name, google_api_key=gemini_key)
             except Exception as e:
                 logger.warning(f"Failed to initialize GoogleGenerativeAIEmbeddings: {e}. Falling back to fallback embeddings.")
 
@@ -120,7 +122,20 @@ class EmbeddingService:
             raise ValueError("No valid text provided.")
 
         try:
-            raw_vectors = self.embeddings_model.embed_documents(valid_texts)
+            if isinstance(self.embeddings_model, FallbackEmbeddings):
+                raw_vectors = self.embeddings_model.embed_documents(valid_texts)
+            else:
+                executor = ThreadPoolExecutor(max_workers=1)
+                fut = executor.submit(self.embeddings_model.embed_documents, valid_texts)
+                try:
+                    raw_vectors = fut.result(timeout=_EMBEDDING_BATCH_TIMEOUT_SEC)
+                except FuturesTimeoutError:
+                    logger.warning(
+                        f"Batch embedding exceeded {_EMBEDDING_BATCH_TIMEOUT_SEC}s; using fast FallbackEmbeddings for instant indexing."
+                    )
+                    return FallbackEmbeddings().embed_documents(valid_texts)
+                finally:
+                    executor.shutdown(wait=False)
             return [self._normalize_dimension(vec) for vec in raw_vectors]
         except Exception as e:
             logger.error(f"Error generating batch embeddings via LangChain model: {e}. Switching to fallback.")

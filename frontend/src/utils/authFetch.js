@@ -20,6 +20,12 @@ export function clearStudentSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
   localStorage.removeItem(STUDENT_ID_KEY);
+  try {
+    sessionStorage.removeItem("adt_practice_prefetch_v1");
+    window.dispatchEvent(new CustomEvent("auth:session-cleared"));
+  } catch {
+    // Ignore non-browser test environments
+  }
 }
 
 export function getAuthHeaders(extraHeaders = {}) {
@@ -56,10 +62,11 @@ export async function authFetch(url, options = {}) {
 export async function pollPdfTaskStatus(
   apiBaseUrl,
   taskId,
-  { onStatus, intervalMs = 1500, timeoutMs = 180000 } = {}
+  { onStatus, intervalMs = 400, timeoutMs = 180000 } = {}
 ) {
   const startedAt = Date.now();
   const base = apiBaseUrl.replace(/\/+$/, "");
+  let pollCount = 0;
 
   while (Date.now() - startedAt < timeoutMs) {
     const res = await authFetch(`${base}/task-status/${encodeURIComponent(taskId)}`);
@@ -77,7 +84,9 @@ export async function pollPdfTaskStatus(
     if (statusData.status === "failed") {
       throw new Error(statusData.error || statusData.message || "PDF processing failed.");
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    pollCount += 1;
+    const delay = pollCount < 6 ? intervalMs : Math.max(intervalMs, 800);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
   return { task_id: taskId, status: "queued" };
