@@ -351,7 +351,7 @@ class LLMService:
         # Limit context size for fast generation
         # --------------------------------------------------------
 
-        max_chars = min(7000, max(2800, num_questions * 700))
+        max_chars = min(10000, max(3200, num_questions * 800))
         if len(context_text) > max_chars:
             logger.info(
                 f"Context exceeds {max_chars} characters. "
@@ -411,7 +411,8 @@ STRICT RULES:
 14. Do NOT use Markdown.
 15. Do NOT use ```json.
 16. Do NOT add explanations before or after the JSON.
-17. Keep each question's 'explanation' concise (1-2 sentences). Do NOT output overly long paragraphs.{guidelines_instruction}
+17. Keep each question's 'explanation' concise (1-2 sentences). Do NOT output overly long paragraphs.
+18. When multiple [SOURCE DOCUMENT: ...] sections are provided, spread questions across ALL provided documents and put the matching document name & page in "source_citation".{guidelines_instruction}
 
 Each question object MUST contain:
 
@@ -640,7 +641,7 @@ STUDY MATERIAL:
             return []
 
         context_text = context_text.strip()
-        max_chars = min(7000, max(2800, num_questions * 700))
+        max_chars = min(10000, max(3200, num_questions * 800))
         if len(context_text) > max_chars:
             context_text = context_text[:max_chars]
 
@@ -674,7 +675,8 @@ STRICT RULES:
 8. Include a concise, accurate expected oral answer ("correct_answer") and a brief "explanation" covering key points the student should mention.
 9. Return ONLY a valid JSON array.
 10. Do NOT use Markdown or ```json fences.
-11. Do NOT add text before or after the JSON array.{guidelines_instruction}
+11. Do NOT add text before or after the JSON array.
+12. When multiple [SOURCE DOCUMENT: ...] sections are provided, spread viva questions across ALL provided documents and reference the source document in "source_citation".{guidelines_instruction}
 
 Each object MUST contain:
 - "topic"

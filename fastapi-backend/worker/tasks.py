@@ -12,8 +12,9 @@ for p in (str(ROOT_DIR), str(BASE_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from sqlalchemy import func
 from database.session import SessionLocal
-from database.models import Document, KnowledgeChunk
+from database.models import Document, KnowledgeChunk, StudentMastery, StudentSubject
 
 from app.services.pdf_service import (
     extract_text_from_pdf,
@@ -21,6 +22,7 @@ from app.services.pdf_service import (
 )
 
 from app.services.embedding_service import (
+    FallbackEmbeddings,
     get_embedding_service,
 )
 
@@ -117,7 +119,36 @@ def process_pdf_task(
                 "Subject is required."
             )
 
-        subject = subject.strip()
+        subject = " ".join(subject.split()).strip()
+
+        existing_subject = (
+            db.query(StudentSubject)
+            .filter(
+                StudentSubject.student_id == student_uuid,
+                func.lower(func.trim(StudentSubject.name)) == subject.lower(),
+            )
+            .first()
+        )
+        if existing_subject:
+            subject = existing_subject.name
+        else:
+            db.add(StudentSubject(student_id=student_uuid, name=subject))
+
+        # Re-activate any archived struggle/mastery rows for this subject on fresh note upload
+        try:
+            archived_rows = (
+                db.query(StudentMastery)
+                .filter(
+                    StudentMastery.student_id == student_uuid,
+                    func.lower(func.trim(StudentMastery.subject)) == subject.lower(),
+                )
+                .all()
+            )
+            for m_row in archived_rows or []:
+                if getattr(m_row, "is_archived", False):
+                    m_row.is_archived = False
+        except Exception:
+            pass
 
         # ----------------------------------------------------
         # 3. Check PDF exists
@@ -213,36 +244,19 @@ def process_pdf_task(
         )
 
         # ----------------------------------------------------
-        # 8. Generate embeddings
+        # 8. Fast local index vectors (returns upload "Ready" immediately;
+        #    semantic embeddings upgrade asynchronously in background)
         # ----------------------------------------------------
 
-        embedding_service = (
-            get_embedding_service()
-        )
+        embeddings = FallbackEmbeddings().embed_documents(chunks)
 
-        embeddings = (
-            embedding_service
-            .generate_embeddings_batch(
-                chunks
-            )
-        )
-
-        if not embeddings:
-
+        if not embeddings or len(embeddings) != len(chunks):
             raise ValueError(
-                "No embeddings were generated."
-            )
-
-        if len(embeddings) != len(chunks):
-
-            raise ValueError(
-                "Number of embeddings does not match "
-                "number of chunks."
+                "Number of embeddings does not match number of chunks."
             )
 
         print(
-            f"[Worker] Generated "
-            f"{len(embeddings)} embeddings"
+            f"[Worker] Indexed {len(embeddings)} fast chunk vectors"
         )
 
         # ----------------------------------------------------
@@ -297,12 +311,24 @@ def process_pdf_task(
                     cleanup_error,
                 )
 
-        # Pre-warm question pool asynchronously after DB commit
-        try:
-            from app.services.question_pool_service import schedule_document_prewarm
-            schedule_document_prewarm(str(student_uuid), [str(document.document_id)])
-        except Exception as warm_err:
-            logger.warning("Question pool pre-warm skipped: %s", warm_err)
+        # Defer semantic embeddings & question pre-warming cleanly to background Celery tasks
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                if os.getenv("EMBEDDING_PROVIDER", "auto").strip().lower() != "fallback":
+                    embed_document_chunks_task.apply_async(
+                        args=[str(document.document_id), str(student_uuid)],
+                        countdown=1,
+                    )
+            except Exception as embed_q_err:
+                logger.debug("Async semantic embedding queue skipped: %s", embed_q_err)
+
+            try:
+                prewarm_document_questions_task.apply_async(
+                    args=[str(student_uuid), str(document.document_id)],
+                    countdown=2,
+                )
+            except Exception as warm_err:
+                logger.warning("Question pool pre-warm scheduling skipped: %s", warm_err)
 
         return {
             "status": "success",
@@ -331,3 +357,67 @@ def process_pdf_task(
     finally:
 
         db.close()
+
+
+@celery_app.task(name="embed_document_chunks")
+def embed_document_chunks_task(
+    document_id: str,
+    student_id: str,
+):
+    """Upgrade uploaded chunks with semantic embeddings without blocking PDF upload."""
+    if os.getenv("EMBEDDING_PROVIDER", "auto").strip().lower() == "fallback":
+        return {"status": "skipped", "reason": "fallback_provider"}
+
+    db = SessionLocal()
+    try:
+        doc_uuid = uuid.UUID(str(document_id))
+        student_uuid = uuid.UUID(str(student_id))
+
+        embedding_service = get_embedding_service()
+        if isinstance(embedding_service.embeddings_model, FallbackEmbeddings):
+            return {"status": "skipped", "reason": "fallback_model"}
+
+        chunk_rows = (
+            db.query(KnowledgeChunk)
+            .filter(
+                KnowledgeChunk.document_id == doc_uuid,
+                KnowledgeChunk.student_id == student_uuid,
+            )
+            .order_by(KnowledgeChunk.created_at.asc(), KnowledgeChunk.chunk_id.asc())
+            .all()
+        )
+        if not chunk_rows:
+            return {"status": "skipped", "reason": "no_chunks"}
+
+        texts = [c.text_content for c in chunk_rows]
+        vectors, used_semantic = embedding_service.generate_semantic_embeddings_batch(texts)
+        if not used_semantic or len(vectors) != len(chunk_rows):
+            return {"status": "kept_instant_vectors", "chunks": len(chunk_rows)}
+
+        for chunk_row, vector in zip(chunk_rows, vectors):
+            chunk_row.embedding = vector
+        db.commit()
+        return {"status": "upgraded", "chunks": len(chunk_rows)}
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Background semantic embedding update skipped for %s: %s", document_id, exc)
+        return {"status": "failed", "detail": str(exc)}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="prewarm_document_questions")
+def prewarm_document_questions_task(
+    student_id: str,
+    document_id: str,
+    num_questions: int = 10,
+):
+    """Pre-warm document question pool in a separate background Celery task."""
+    try:
+        from app.services.question_pool_service import prewarm_document_pool
+
+        prewarm_document_pool(str(document_id), str(student_id), num_questions=num_questions)
+        return {"status": "success", "document_id": str(document_id)}
+    except Exception as exc:
+        logger.warning("Deferred document pre-warm failed for %s: %s", document_id, exc)
+        return {"status": "failed", "detail": str(exc)}

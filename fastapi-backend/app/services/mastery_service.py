@@ -3,6 +3,7 @@ import redis
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from database.models import StudentMastery, MasterySnapshot
+from app.services.struggle_service import MASTERY_EXCLUDE_THRESHOLD
 
 # Optional: set up redis client lazily
 redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
@@ -75,6 +76,9 @@ def update_mastery_score(
         )
         db.add(mastery)
 
+    # Re-activate if this subject was previously archived via notes-only delete
+    mastery.is_archived = False
+
     # Every answered question increases total questions
     mastery.total_questions += 1
 
@@ -87,6 +91,20 @@ def update_mastery_score(
         mastery.mastery_score,
         is_correct
     )
+
+    if mastery.mastery_score >= MASTERY_EXCLUDE_THRESHOLD:
+        try:
+            from app.services.revision_service import complete_mastered_revision_tasks
+
+            complete_mastered_revision_tasks(
+                db,
+                student_id,
+                mastery.subject,
+                mastery.topic,
+                mastery.mastery_score,
+            )
+        except Exception as rev_err:
+            print(f"Warning: failed to auto-complete revision tasks for student {student_id}: {rev_err}")
 
     # Save changes
     db.commit()

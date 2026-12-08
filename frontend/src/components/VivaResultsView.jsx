@@ -32,13 +32,6 @@ const RESULTS_STYLES = `
     color: #38bdf8;
     margin-bottom: 10px;
   }
-  .viva-results-shell .vr-pulsing-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 8px #38bdf8;
-  }
   .viva-results-shell .vr-kpi-card {
     background: #131E32;
     border: 1px solid #1E293B;
@@ -211,7 +204,6 @@ export default function VivaResultsView({
       <div className="vr-hero p-4 p-xl-5 d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
         <div>
           <div className="vr-header-badge">
-            <span className="vr-pulsing-dot" />
             <span>Practice Complete</span>
           </div>
           <h2 className="m-0 fw-semibold" style={{ fontSize: 34, color: '#f8fafc' }}>

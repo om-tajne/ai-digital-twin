@@ -413,11 +413,27 @@ def retrieve_subject_chunks_fast(
     except Exception:
         return []
 
-    matched = [
-        c
-        for c in (all_chunks or [])
-        if str(getattr(c, "document_id", "")) in matching_doc_ids
-        and isinstance(getattr(c, "text_content", None), str)
-        and c.text_content.strip()
-    ]
-    return matched[:top_k]
+    by_doc = {doc_id: [] for doc_id in matching_doc_ids}
+    for c in all_chunks or []:
+        doc_id = str(getattr(c, "document_id", ""))
+        text = getattr(c, "text_content", None)
+        if doc_id in by_doc and isinstance(text, str) and text.strip():
+            by_doc[doc_id].append(c)
+
+    # Round-robin across all PDFs of this subject so multi-PDF subjects stay balanced
+    interleaved = []
+    buckets = [items for items in by_doc.values() if items]
+    idx = 0
+    while len(interleaved) < top_k and buckets:
+        added = False
+        for bucket in buckets:
+            if idx < len(bucket):
+                interleaved.append(bucket[idx])
+                added = True
+                if len(interleaved) >= top_k:
+                    break
+        if not added:
+            break
+        idx += 1
+
+    return interleaved[:top_k]

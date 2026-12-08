@@ -14,12 +14,9 @@ const SignupForm = () => {
     confirmPassword: "",
     board: "",
     grade: "",
-    guardianEmail: "",
   });
 
   const [dateOfBirth, setDateOfBirth] = useState(null);
-  const [examDate, setExamDate] = useState(null);
-  const [isMinor, setIsMinor] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleChange = (e) => {
@@ -39,10 +36,6 @@ const SignupForm = () => {
 
   const handleDobChange = (date) => {
     setDateOfBirth(date);
-    if (date) {
-      const age = calculateAge(date);
-      setIsMinor(age < 18);
-    }
   };
 
   const handleSubmit = async (e) => {
@@ -74,18 +67,10 @@ const SignupForm = () => {
       return;
     }
 
-    // PRD: minors require verified guardian consent before any data is stored
-    if (age < 18 && !student.guardianEmail) {
-      alert("Guardian email is required for students under 18.");
-      return;
-    }
-
     const studentData = { ...student };
     delete studentData.confirmPassword;
     studentData.dateOfBirth = dateOfBirth.toISOString().split("T")[0];
-    studentData.examDate = examDate ? examDate.toISOString().split("T")[0] : null;
     studentData.age = age;
-    studentData.consentStatus = age < 18 ? "pending_guardian_verification" : "not_required";
 
     setLoading(true);
 
@@ -190,21 +175,6 @@ const SignupForm = () => {
           </div>
 
           <div className="mb-3">
-            <label className="form-label d-block">
-              Upcoming Exam Date <span className="text-muted">(optional)</span>
-            </label>
-            <DatePicker
-              selected={examDate}
-              onChange={(date) => setExamDate(date)}
-              minDate={new Date()}
-              dateFormat="dd/MM/yyyy"
-              placeholderText="Select exam date"
-              className="form-control form-control-sm"
-              wrapperClassName="w-100"
-            />
-          </div>
-
-          <div className="mb-3">
             <label className="form-label">Email</label>
             <input
               type="email"
@@ -239,25 +209,6 @@ const SignupForm = () => {
               placeholder="Confirm password"
             />
           </div>
-
-          {isMinor && (
-            <div className="mb-3">
-              <label className="form-label">
-                Guardian Email <span className="text-muted">(required for under-18)</span>
-              </label>
-              <input
-                type="email"
-                className="form-control form-control-sm"
-                name="guardianEmail"
-                value={student.guardianEmail}
-                onChange={handleChange}
-                placeholder="Parent/Guardian email for consent"
-              />
-              <small className="text-muted">
-                As per our policy, students under 18 need verified guardian consent before their profile is created.
-              </small>
-            </div>
-          )}
 
           <button
             type="submit"

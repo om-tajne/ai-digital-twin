@@ -33,10 +33,14 @@ from sqlalchemy.orm import Session
 from database.session import get_db, SessionLocal
 from database.models import (
     Student,
+    StudentSubject,
     KnowledgeChunk,
     Document,
     StudentMastery,
+    StudentMasteryHistory,
     MasterySnapshot,
+    RevisionSchedule,
+    RevisionHistory,
     Test,
     TestQuestion,
 )
@@ -261,6 +265,284 @@ class PrewarmRequest(BaseModel):
     student_id: str
     topics: Optional[List[Any]] = None
     document_ids: Optional[List[str]] = None
+
+
+class SubjectCreateRequest(BaseModel):
+    student_id: str
+    name: str
+
+
+def _clean_subject_name(value: Optional[str]) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _get_student_subjects(db: Session, student_uuid: uuid.UUID) -> List[str]:
+    """Return sorted, case-insensitively deduplicated subjects for one student."""
+    by_lower: dict[str, str] = {}
+
+    def _register(raw: Optional[str], allow_overwrite: bool = False) -> None:
+        cleaned = _clean_subject_name(raw)
+        if not cleaned:
+            return
+        low = cleaned.lower()
+        if low in ("general", "uncategorized"):
+            return
+        if allow_overwrite or low not in by_lower:
+            by_lower[low] = cleaned
+
+    try:
+        saved_rows = (
+            db.query(StudentSubject)
+            .filter(StudentSubject.student_id == student_uuid)
+            .all()
+        )
+        for row in saved_rows or []:
+            _register(getattr(row, "name", None), allow_overwrite=True)
+    except Exception:
+        pass
+
+    try:
+        doc_rows = (
+            db.query(Document)
+            .filter(Document.student_id == student_uuid)
+            .all()
+        )
+        for row in doc_rows or []:
+            _register(getattr(row, "subject", None), allow_overwrite=False)
+    except Exception:
+        pass
+
+    return sorted(by_lower.values(), key=lambda s: s.lower())
+
+
+def _resolve_canonical_subject(db: Session, student_uuid: uuid.UUID, raw_subject: str) -> str:
+    """Reuse canonical casing if the student already has this subject (case-insensitive)."""
+    cleaned = _clean_subject_name(raw_subject)
+    if not cleaned:
+        return ""
+    target_low = cleaned.lower()
+    for existing in _get_student_subjects(db, student_uuid):
+        if existing.lower() == target_low:
+            return existing
+    return cleaned
+
+
+def _ensure_student_subject(db: Session, student_uuid: uuid.UUID, raw_subject: str) -> str:
+    """Persist a subject name for the student if not already present (case-insensitive)."""
+    canonical = _resolve_canonical_subject(db, student_uuid, raw_subject)
+    if not canonical or canonical.lower() in ("general", "uncategorized"):
+        return canonical
+
+    try:
+        existing = (
+            db.query(StudentSubject)
+            .filter(
+                StudentSubject.student_id == student_uuid,
+                func.lower(func.trim(StudentSubject.name)) == canonical.lower(),
+            )
+            .first()
+        )
+        if existing:
+            return getattr(existing, "name", canonical) or canonical
+        if hasattr(db, "add"):
+            db.add(StudentSubject(student_id=student_uuid, name=canonical))
+            db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    return canonical
+
+
+def _normalize_delete_mode(mode: Optional[str]) -> str:
+    cleaned = str(mode or "reset_subject").strip().lower()
+    if not cleaned:
+        return "reset_subject"
+    if cleaned not in ("notes_only", "reset_subject"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid delete mode. Use 'notes_only' or 'reset_subject'.",
+        )
+    return cleaned
+
+
+def _invalidate_struggles_cache(student_uuid: uuid.UUID) -> None:
+    try:
+        from app.services.mastery_service import redis_client
+
+        if redis_client:
+            redis_client.delete(f"struggles:{student_uuid}")
+    except Exception:
+        pass
+
+
+def _unarchive_subject_mastery(db: Session, student_uuid: uuid.UUID, subject_name: str) -> None:
+    subj_low = _clean_subject_name(subject_name).lower()
+    if not subj_low:
+        return
+    try:
+        rows = (
+            db.query(StudentMastery)
+            .filter(StudentMastery.student_id == student_uuid)
+            .all()
+            or []
+        )
+        changed = False
+        for row in rows:
+            if (
+                _clean_subject_name(getattr(row, "subject", None)).lower() == subj_low
+                and getattr(row, "is_archived", False)
+            ):
+                row.is_archived = False
+                changed = True
+        if changed:
+            db.commit()
+            _invalidate_struggles_cache(student_uuid)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def _remaining_subject_document_count(
+    db: Session,
+    student_uuid: uuid.UUID,
+    subject_name: str,
+    exclude_document_id: Optional[uuid.UUID] = None,
+) -> int:
+    subj_low = _clean_subject_name(subject_name).lower()
+    if not subj_low:
+        return 0
+    docs = db.query(Document).filter(Document.student_id == student_uuid).all() or []
+    return sum(
+        1
+        for doc in docs
+        if _clean_subject_name(getattr(doc, "subject", None)).lower() == subj_low
+        and (
+            exclude_document_id is None
+            or str(getattr(doc, "document_id", "")) != str(exclude_document_id)
+        )
+    )
+
+
+def _delete_matching_rows(
+    db: Session,
+    model: Any,
+    pk_col: Any,
+    pk_attr: str,
+    student_uuid: uuid.UUID,
+    subject_low: str,
+    subject_attr: str = "subject",
+) -> None:
+    rows = db.query(model).filter(model.student_id == student_uuid).all() or []
+    matching_ids = [
+        getattr(r, pk_attr)
+        for r in rows
+        if _clean_subject_name(getattr(r, subject_attr, None)).lower() == subject_low
+        and getattr(r, pk_attr, None) is not None
+    ]
+    if matching_ids:
+        db.query(model).filter(pk_col.in_(matching_ids)).delete(synchronize_session=False)
+
+
+def _cleanup_subject_data(
+    db: Session,
+    student_uuid: uuid.UUID,
+    subject_name: str,
+    mode: str = "reset_subject",
+) -> None:
+    """Clean up subject-scoped records after all PDFs of a subject are removed."""
+    subj_low = _clean_subject_name(subject_name).lower()
+    if not subj_low:
+        return
+
+    # 1. Remove Study Planner schedule rows (+ RevisionHistory children)
+    schedule_rows = (
+        db.query(RevisionSchedule)
+        .filter(RevisionSchedule.student_id == student_uuid)
+        .all()
+        or []
+    )
+    schedule_ids = [
+        getattr(row, "id")
+        for row in schedule_rows
+        if _clean_subject_name(getattr(row, "subject", None)).lower() == subj_low
+        and getattr(row, "id", None) is not None
+    ]
+    if schedule_ids:
+        db.query(RevisionHistory).filter(
+            RevisionHistory.schedule_id.in_(schedule_ids)
+        ).delete(synchronize_session=False)
+        db.query(RevisionSchedule).filter(
+            RevisionSchedule.id.in_(schedule_ids)
+        ).delete(synchronize_session=False)
+
+    # 2. Remove saved subject entry so Library / Upload dropdown stay synced
+    _delete_matching_rows(
+        db,
+        StudentSubject,
+        StudentSubject.subject_id,
+        "subject_id",
+        student_uuid,
+        subj_low,
+        subject_attr="name",
+    )
+
+    if mode == "reset_subject":
+        # Full wipe across Top Struggles, Study Planner, Parents Dashboard, Mastery Progress & Profile
+        _delete_matching_rows(
+            db,
+            StudentMasteryHistory,
+            StudentMasteryHistory.history_id,
+            "history_id",
+            student_uuid,
+            subj_low,
+        )
+        _delete_matching_rows(
+            db,
+            MasterySnapshot,
+            MasterySnapshot.snapshot_id,
+            "snapshot_id",
+            student_uuid,
+            subj_low,
+        )
+        _delete_matching_rows(
+            db,
+            StudentMastery,
+            StudentMastery.mastery_id,
+            "mastery_id",
+            student_uuid,
+            subj_low,
+        )
+        test_rows = db.query(Test).filter(Test.student_id == student_uuid).all() or []
+        test_ids = [
+            getattr(t, "test_id")
+            for t in test_rows
+            if _clean_subject_name(getattr(t, "subject", None)).lower() == subj_low
+            and getattr(t, "test_id", None) is not None
+        ]
+        if test_ids:
+            db.query(TestQuestion).filter(TestQuestion.test_id.in_(test_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(Test).filter(Test.test_id.in_(test_ids)).delete(
+                synchronize_session=False
+            )
+    else:
+        # notes_only: hide from Top Struggles & Study Planner sync while keeping historical mastery in Profile & Parents
+        mastery_rows = (
+            db.query(StudentMastery)
+            .filter(StudentMastery.student_id == student_uuid)
+            .all()
+            or []
+        )
+        for row in mastery_rows:
+            if _clean_subject_name(getattr(row, "subject", None)).lower() == subj_low:
+                row.is_archived = True
+
+    _invalidate_struggles_cache(student_uuid)
 
 
 # ============================================================
@@ -819,6 +1101,9 @@ async def upload_pdf_file(
                 ),
             )
 
+        subject = _ensure_student_subject(db, student_uuid, subject) or subject
+        _unarchive_subject_mastery(db, student_uuid, subject)
+
     finally:
         db.close()
 
@@ -1175,6 +1460,112 @@ def get_documents(
 
 
 # ============================================================
+# STUDENT SUBJECTS (DROPDOWN & PERSISTENCE)
+# ============================================================
+
+@router.get("/subjects/{student_id}")
+def get_student_subjects(
+    student_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    student_uuid = assert_student_access(db, current_student, student_id)
+    subjects = _get_student_subjects(db, student_uuid)
+    return {
+        "success": True,
+        "student_id": str(student_uuid),
+        "subjects": subjects,
+    }
+
+
+@router.post("/subjects")
+def create_student_subject(
+    payload: SubjectCreateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    student_uuid = assert_student_access(db, current_student, payload.student_id)
+    cleaned = _clean_subject_name(payload.name)
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Subject name is required.")
+    if len(cleaned) > 100:
+        raise HTTPException(status_code=400, detail="Subject name must be 100 characters or fewer.")
+
+    canonical = _ensure_student_subject(db, student_uuid, cleaned) or cleaned
+    subjects = _get_student_subjects(db, student_uuid)
+    if canonical.lower() not in {s.lower() for s in subjects}:
+        subjects = sorted([*subjects, canonical], key=lambda s: s.lower())
+
+    return {
+        "success": True,
+        "student_id": str(student_uuid),
+        "subject": canonical,
+        "subjects": subjects,
+    }
+
+
+@router.delete("/subjects/{student_id}")
+def delete_student_subject(
+    student_id: str,
+    subject: str,
+    mode: str = "reset_subject",
+    current_student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    student_uuid = assert_student_access(db, current_student, student_id)
+    subj_clean = _clean_subject_name(subject)
+    if not subj_clean:
+        raise HTTPException(status_code=400, detail="Subject name is required.")
+    delete_mode = _normalize_delete_mode(mode)
+    subj_low = subj_clean.lower()
+
+    try:
+        docs = db.query(Document).filter(Document.student_id == student_uuid).all() or []
+        matching_docs = [
+            doc
+            for doc in docs
+            if _clean_subject_name(getattr(doc, "subject", None)).lower() == subj_low
+        ]
+        matching_doc_ids = [
+            getattr(doc, "document_id")
+            for doc in matching_docs
+            if getattr(doc, "document_id", None) is not None
+        ]
+        if matching_doc_ids:
+            db.query(KnowledgeChunk).filter(
+                KnowledgeChunk.document_id.in_(matching_doc_ids)
+            ).delete(synchronize_session=False)
+            for doc in matching_docs:
+                db.delete(doc)
+
+        _cleanup_subject_data(db, student_uuid, subj_clean, mode=delete_mode)
+        db.commit()
+
+        try:
+            from app.services.question_pool_service import invalidate_document_pools
+
+            for doc_id in matching_doc_ids:
+                invalidate_document_pools(doc_id, current_student.student_id)
+        except Exception as pool_err:
+            logger.warning(f"Failed to invalidate pools on subject delete: {pool_err}")
+
+        return {
+            "success": True,
+            "student_id": str(student_uuid),
+            "subject": subj_clean,
+            "mode": delete_mode,
+            "deleted_documents": len(matching_docs),
+            "subjects": _get_student_subjects(db, student_uuid),
+        }
+    except HTTPException:
+        raise
+    except Exception as error:
+        db.rollback()
+        logger.exception("Failed to delete subject")
+        raise HTTPException(status_code=500, detail=f"Failed to delete subject: {error}")
+
+
+# ============================================================
 # DELETE DOCUMENT
 # ============================================================
 
@@ -1212,6 +1603,8 @@ def delete_document(
             detail="Not authorized to delete this document",
         )
 
+    doc_subject = _clean_subject_name(getattr(document, "subject", None))
+
     try:
         # Delete all RAG chunks belonging to this PDF
         db.query(KnowledgeChunk).filter(
@@ -1222,8 +1615,27 @@ def delete_document(
 
         # Delete the document itself
         db.delete(document)
+        if hasattr(db, "flush"):
+            db.flush()
+
+        remaining_docs = _remaining_subject_document_count(
+            db,
+            current_student.student_id,
+            doc_subject,
+            exclude_document_id=document_uuid,
+        )
 
         db.commit()
+
+        # Keep the subject registered when its last PDF is deleted so the user
+        # can still view it (0 documents) or remove/reset it via Delete Subject.
+        if (
+            doc_subject
+            and doc_subject.lower() not in {"general", "uncategorized"}
+            and remaining_docs == 0
+            and hasattr(db, "add")
+        ):
+            _ensure_student_subject(db, current_student.student_id, doc_subject)
 
         try:
             from app.services.question_pool_service import invalidate_document_pools
@@ -1234,6 +1646,9 @@ def delete_document(
         return {
             "success": True,
             "document_id": document_id,
+            "subject": doc_subject,
+            "remaining_subject_docs": remaining_docs,
+            "cleanup_mode": None,
             "message": "Document and related chunks deleted successfully",
         }
 
@@ -1300,11 +1715,13 @@ def get_mastery(
 @router.get("/struggles/{student_id}")
 def get_student_struggles(
     student_id: str,
+    subject: Optional[str] = None,
+    limit: int = 5,
     current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
     """
-    Calculate and return the Top 5 topics where
+    Calculate and return the Top N topics where
     the student is most likely to lose marks.
 
     Struggle Score =
@@ -1312,37 +1729,53 @@ def get_student_struggles(
     """
 
     student_uuid = assert_student_access(db, current_student, student_id)
+    safe_limit = max(1, min(50, int(limit or 5)))
+    clean_subject_filter = _clean_subject_name(subject).lower() if subject else ""
+    is_default_query = not clean_subject_filter and safe_limit == 5
 
-    # 1. Check Redis Cache
+    # 1. Check Redis Cache for default top-5 unfiltered call
     cache_key = f"struggles:{student_id}"
-    try:
-        from app.services.mastery_service import redis_client
-        if redis_client:
-            cached = redis_client.get(cache_key)
-            if cached:
-                cached_result = json.loads(cached)
-                try:
-                    from app.services.question_pool_service import schedule_topic_prewarm
-                    schedule_topic_prewarm(
-                        str(student_uuid),
-                        [
-                            (item.get("topic"), item.get("subject"))
-                            for item in (cached_result.get("top_struggles") or [])
-                            if isinstance(item, dict) and item.get("topic")
-                        ],
-                    )
-                except Exception:
-                    pass
-                return cached_result
-    except Exception as cache_err:
-        logger.warning(f"Redis cache lookup for struggles failed: {cache_err}")
+    if is_default_query:
+        try:
+            from app.services.mastery_service import redis_client
+            if redis_client:
+                cached = redis_client.get(cache_key)
+                if cached:
+                    cached_result = json.loads(cached)
+                    try:
+                        from app.services.question_pool_service import schedule_topic_prewarm
+                        schedule_topic_prewarm(
+                            str(student_uuid),
+                            [
+                                (item.get("topic"), item.get("subject"))
+                                for item in (cached_result.get("top_struggles") or [])
+                                if isinstance(item, dict) and item.get("topic")
+                            ],
+                        )
+                    except Exception:
+                        pass
+                    return cached_result
+        except Exception as cache_err:
+            logger.warning(f"Redis cache lookup for struggles failed: {cache_err}")
 
     # 2. Compute via SM2 / Struggle Predictor
-    struggles = get_top_struggles(
-        db=db,
-        student_id=student_uuid,
-        top_n=5,
-    )
+    if clean_subject_filter:
+        all_struggles = get_top_struggles(
+            db=db,
+            student_id=student_uuid,
+            top_n=50,
+        )
+        struggles = [
+            s
+            for s in all_struggles
+            if _clean_subject_name(s.get("subject")).lower() == clean_subject_filter
+        ][:safe_limit]
+    else:
+        struggles = get_top_struggles(
+            db=db,
+            student_id=student_uuid,
+            top_n=safe_limit,
+        )
 
     result = {
         "success": True,
@@ -1351,13 +1784,14 @@ def get_student_struggles(
         "top_struggles": struggles,
     }
 
-    # 3. Store in Redis Cache (1 hr TTL)
-    try:
-        from app.services.mastery_service import redis_client
-        if redis_client:
-            redis_client.setex(cache_key, 3600, json.dumps(result))
-    except Exception as save_err:
-        logger.warning(f"Failed to cache struggles: {save_err}")
+    # 3. Store default query in Redis Cache (1 hr TTL)
+    if is_default_query:
+        try:
+            from app.services.mastery_service import redis_client
+            if redis_client:
+                redis_client.setex(cache_key, 3600, json.dumps(result))
+        except Exception as save_err:
+            logger.warning(f"Failed to cache struggles: {save_err}")
 
     try:
         from app.services.question_pool_service import schedule_topic_prewarm
@@ -2491,16 +2925,32 @@ _GUIDELINE_STOPWORDS = frozenset({
 })
 
 
+def _sample_stratified_chunks(valid_texts: List[str], limit: int) -> List[str]:
+    """Sample `limit` chunks across distinct segments of a document so repeated tests cover new sections."""
+    total = len(valid_texts)
+    if total <= limit or limit <= 0:
+        return valid_texts[:limit]
+    chosen_indices = []
+    for slot in range(limit):
+        start = (slot * total) // limit
+        end = max(start + 1, ((slot + 1) * total) // limit)
+        end = min(total, end)
+        chosen_indices.append(random.randrange(start, end))
+    return [valid_texts[i] for i in chosen_indices]
+
+
 def _select_chunks_for_document(
     db: Session,
     student_uuid: uuid.UUID,
     document_id: uuid.UUID,
     guidelines: Optional[str] = None,
     limit: int = 6,
+    diversify: bool = False,
 ) -> List[str]:
-    """Select up to `limit` non-empty chunks for a student's document, prioritizing guideline keyword matches."""
+    """Select up to `limit` non-empty chunks for a student's document,
+    prioritizing guideline matches or rotating sections across the PDF."""
     has_guidelines = bool(guidelines and guidelines.strip())
-    fetch_limit = 60 if has_guidelines else limit
+    fetch_limit = 60 if (has_guidelines or diversify) else limit
 
     chunks = (
         db.query(KnowledgeChunk)
@@ -2516,8 +2966,14 @@ def _select_chunks_for_document(
         for c in (chunks or [])
         if isinstance(getattr(c, "text_content", None), str) and c.text_content.strip()
     ]
-    if not valid_texts or not has_guidelines:
-        return valid_texts[:limit]
+    if not valid_texts:
+        return []
+    if not has_guidelines:
+        return (
+            _sample_stratified_chunks(valid_texts, limit)
+            if diversify and len(valid_texts) > limit
+            else valid_texts[:limit]
+        )
 
     raw_tokens = re.findall(r"[a-z0-9]+", guidelines.lower())
     keywords = [
@@ -2676,13 +3132,19 @@ def generate_test(
             )
 
         doc_chunks_map = {}
+        per_doc_limit = (
+            6
+            if len(documents) == 1
+            else max(3, min(6, 15 // max(1, len(documents)) + 1))
+        )
         for document in documents:
             doc_chunks_map[str(document.document_id)] = _select_chunks_for_document(
                 db=db,
                 student_uuid=student_uuid,
                 document_id=document.document_id,
                 guidelines=req.guidelines,
-                limit=6,
+                limit=per_doc_limit,
+                diversify=True,
             )
 
         has_real_chunks = any(doc_chunks_map.values())
@@ -2742,17 +3204,28 @@ def generate_test(
                 "questions": [],
             }
 
-        for document in documents:
+        if len(documents) == 1:
+            document = documents[0]
             valid_texts = doc_chunks_map.get(str(document.document_id), [])
             if valid_texts:
-                filename = (
-                    document.filename
-                    or "Uploaded Notes"
-                )
-                context_parts.append(
-                    f"\n[SOURCE DOCUMENT: {filename}]\n"
-                )
+                filename = document.filename or "Uploaded Notes"
+                context_parts.append(f"\n[SOURCE DOCUMENT: {filename}]\n")
                 context_parts.extend(valid_texts)
+        else:
+            # Round-robin across all selected PDFs so multi-PDF / Complete Subject
+            # tests cover every PDF even within the LLM character window.
+            max_doc_chunks = max(
+                (len(doc_chunks_map.get(str(d.document_id), [])) for d in documents),
+                default=0,
+            )
+            for idx in range(max_doc_chunks):
+                for document in documents:
+                    valid_texts = doc_chunks_map.get(str(document.document_id), [])
+                    if idx < len(valid_texts):
+                        filename = document.filename or "Uploaded Notes"
+                        context_parts.append(
+                            f"\n[SOURCE DOCUMENT: {filename}]\n{valid_texts[idx]}"
+                        )
 
     # ========================================================
     # OPTION 2: TOPIC RAG
@@ -3028,9 +3501,25 @@ def generate_test(
     )
 
     default_subject = None
-    if document_ids and "documents" in locals() and len(documents) == 1:
-        d = documents[0]
-        default_subject = d.subject or (d.filename[:-4] if d.filename and d.filename.lower().endswith(".pdf") else d.filename)
+    doc_subject_lookup = {}
+    if document_ids and "documents" in locals() and documents:
+        unique_doc_subjects = []
+        seen_doc_subjs = set()
+        for d in documents:
+            fn = (getattr(d, "filename", None) or "").strip()
+            raw_s = _clean_subject_name(getattr(d, "subject", None))
+            if not raw_s:
+                raw_s = fn[:-4] if fn.lower().endswith(".pdf") else fn
+            if raw_s:
+                if fn:
+                    doc_subject_lookup[fn.lower()] = raw_s
+                    if fn.lower().endswith(".pdf"):
+                        doc_subject_lookup[fn[:-4].lower()] = raw_s
+                if raw_s.lower() not in seen_doc_subjs:
+                    seen_doc_subjs.add(raw_s.lower())
+                    unique_doc_subjects.append(raw_s)
+        if len(unique_doc_subjects) == 1:
+            default_subject = unique_doc_subjects[0]
     elif req.topic:
         default_subject = (
             req.subject.strip()
@@ -3145,6 +3634,21 @@ def generate_test(
     if default_subject:
         questions = [
             {**q, "subject": q.get("subject") or default_subject}
+            for q in questions
+        ]
+    elif doc_subject_lookup:
+        def _match_doc_subject(q_obj: dict) -> Optional[str]:
+            if q_obj.get("subject") and str(q_obj.get("subject")).strip().lower() != "general":
+                return q_obj.get("subject")
+            cite = str(q_obj.get("source_citation") or q_obj.get("source") or "").lower()
+            if cite:
+                for fn_key, subj_val in doc_subject_lookup.items():
+                    if fn_key and fn_key in cite:
+                        return subj_val
+            return q_obj.get("subject")
+
+        questions = [
+            {**q, "subject": _match_doc_subject(q) or q.get("subject")}
             for q in questions
         ]
 

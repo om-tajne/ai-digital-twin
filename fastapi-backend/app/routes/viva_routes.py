@@ -815,6 +815,47 @@ def end_viva(
     }
 
 
+def _collect_doc_chunks(
+    db: Session,
+    student_uuid: uuid.UUID,
+    doc_uuids: List[uuid.UUID],
+    max_total: int = 8,
+) -> List[str]:
+    """Gather chunks evenly across multiple selected PDFs for viva evaluation context."""
+    if not doc_uuids:
+        return []
+    per_doc_limit = max(2, min(4, max_total // max(1, len(doc_uuids)) + 1))
+    buckets: List[List[str]] = []
+    for doc_uuid in doc_uuids:
+        rows = (
+            db.query(KnowledgeChunk)
+            .filter(
+                KnowledgeChunk.student_id == student_uuid,
+                KnowledgeChunk.document_id == doc_uuid,
+            )
+            .limit(per_doc_limit)
+            .all()
+        )
+        texts = [c.text_content for c in rows if getattr(c, "text_content", None)]
+        if texts:
+            buckets.append(texts)
+
+    out: List[str] = []
+    idx = 0
+    while len(out) < max_total and buckets:
+        added = False
+        for b in buckets:
+            if idx < len(b):
+                out.append(b[idx])
+                added = True
+                if len(out) >= max_total:
+                    break
+        if not added:
+            break
+        idx += 1
+    return out
+
+
 # ============================================================
 # EVALUATE SINGLE VIVA ANSWER (HTTP REST)
 # Used by the React VivaRoom UI so each spoken/typed answer
@@ -842,17 +883,8 @@ def evaluate_viva_answer_endpoint(
                     continue
 
             if doc_uuids:
-                chunks = (
-                    db.query(KnowledgeChunk)
-                    .filter(
-                        KnowledgeChunk.student_id == student_uuid,
-                        KnowledgeChunk.document_id.in_(doc_uuids),
-                    )
-                    .limit(4)
-                    .all()
-                )
                 context_parts.extend(
-                    c.text_content for c in chunks if c.text_content
+                    _collect_doc_chunks(db, student_uuid, doc_uuids, max_total=6)
                 )
             elif not (payload.expected_answer or payload.explanation or "").strip():
                 chunks = (
@@ -908,16 +940,9 @@ async def evaluate_viva_batch_endpoint(
                     continue
 
             if doc_uuids:
-                chunks = (
-                    db.query(KnowledgeChunk)
-                    .filter(
-                        KnowledgeChunk.student_id == student_uuid,
-                        KnowledgeChunk.document_id.in_(doc_uuids),
-                    )
-                    .limit(6)
-                    .all()
+                context_parts.extend(
+                    _collect_doc_chunks(db, student_uuid, doc_uuids, max_total=10)
                 )
-                context_parts.extend(c.text_content for c in chunks if c.text_content)
         except (ValueError, AttributeError):
             pass
         except Exception as exc:

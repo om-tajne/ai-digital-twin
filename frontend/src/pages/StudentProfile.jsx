@@ -12,6 +12,7 @@ import {
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
 import { authFetch } from "../utils/authFetch";
+import { normalizeSubjectLabel } from "../utils/subjectStore";
 
 const API_URL = FASTAPI_URL;
 
@@ -103,16 +104,22 @@ export default function StudentProfile() {
   }, [fetchMastery]);
 
   const subjectSummary = useMemo(() => {
-    const grouped = {};
+    const byKey = new Map();
 
     mastery.forEach((item) => {
-      const subject = item.subject || "General";
+      const subject = normalizeSubjectLabel(item.subject) || "General";
+      const key = subject.toLowerCase();
 
-      if (!grouped[subject]) {
-        grouped[subject] = [];
+      if (!byKey.has(key)) {
+        byKey.set(key, { label: subject, items: [] });
       }
 
-      grouped[subject].push(item);
+      byKey.get(key).items.push(item);
+    });
+
+    const grouped = {};
+    byKey.forEach(({ label, items }) => {
+      grouped[label] = items;
     });
 
     return grouped;

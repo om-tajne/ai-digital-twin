@@ -14,7 +14,7 @@ const Header = () => {
     { path: "/test", label: "Test Practice", icon: "bi-pencil-square" },
     { path: "/dashboard", label: "Top Struggles", icon: "bi-bar-chart-line" },
     { path: "/study-planner", label: "Study Planner", icon: "bi-calendar-check" },
-    { path: "/payment", label: "Pro Plan", icon: "bi-credit-card" },
+    { path: "/payment", label: "Pro Plan", icon: "bi-credit-card", isPlaceholder: true },
     { path: "/parents-dashboard", label: "Parents Dashboard", icon: "bi-people" },
     { path: "/student-profile", label: "Student Profile", icon: "bi-person-circle" },
   ];
@@ -49,17 +49,28 @@ const Header = () => {
             <nav className="mx-auto">
               <ul className="header-nav-list">
                 {navLinks.map((link) => {
-                  const isActive = location.pathname === link.path;
+                  const isActive = !link.isPlaceholder && location.pathname === link.path;
                   return (
                     <li key={link.path}>
-                      <Link
-                        to={link.path}
-                        className={`nav-item-custom ${isActive ? "active" : ""}`}
-                        onClick={() => setIsMobileMenuOpen(false)}
-                      >
-                        <i className={`bi ${link.icon} nav-icon`}></i>
-                        <span>{link.label}</span>
-                      </Link>
+                      {link.isPlaceholder ? (
+                        <span
+                          className="nav-item-custom nav-item-placeholder"
+                          aria-disabled="true"
+                          title="Coming Soon"
+                        >
+                          <i className={`bi ${link.icon} nav-icon`}></i>
+                          <span>{link.label}</span>
+                        </span>
+                      ) : (
+                        <Link
+                          to={link.path}
+                          className={`nav-item-custom ${isActive ? "active" : ""}`}
+                          onClick={() => setIsMobileMenuOpen(false)}
+                        >
+                          <i className={`bi ${link.icon} nav-icon`}></i>
+                          <span>{link.label}</span>
+                        </Link>
+                      )}
                     </li>
                   );
                 })}
