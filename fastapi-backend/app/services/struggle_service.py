@@ -104,10 +104,15 @@ def calculate_struggle_score(
 # TOP STRUGGLES
 # ============================================================
 
+MASTERY_EXCLUDE_THRESHOLD = 0.85
+
+
 def get_top_struggles(
     db: Session,
     student_id,
     top_n=5,
+    include_archived: bool = False,
+    exclude_mastered: bool = True,
 ):
     """
     Get student's mastery records,
@@ -158,6 +163,9 @@ def get_top_struggles(
 
     for record in records:
 
+        if not include_archived and bool(getattr(record, "is_archived", False)):
+            continue
+
         # ----------------------------------------------------
         # Mastery
         # ----------------------------------------------------
@@ -168,6 +176,14 @@ def get_top_struggles(
             0.0,
             min(1.0, float(mastery))
         )
+
+        if exclude_mastered:
+            if mastery >= MASTERY_EXCLUDE_THRESHOLD:
+                continue
+            total_q = int(getattr(record, "total_questions", 0) or 0)
+            correct_q = int(getattr(record, "correct_answers", 0) or 0)
+            if total_q > 0 and correct_q >= total_q:
+                continue
 
         # ----------------------------------------------------
         # Syllabus Weight

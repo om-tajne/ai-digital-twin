@@ -50,6 +50,7 @@ function FilePreview({ file }) {
 export default function FileCard({
   file,
   onClick,
+  onPractice,
   onDelete,
 }) {
   const handleKeyDown = (event) => {
@@ -385,6 +386,18 @@ export default function FileCard({
                       <i className="bi bi-folder2-open me-2" />
                       Open
                     </Dropdown.Item>
+
+                    {onPractice && (
+                      <Dropdown.Item
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onPractice(file)
+                        }}
+                      >
+                        <i className="bi bi-lightning-charge me-2" />
+                        Practice PDF
+                      </Dropdown.Item>
+                    )}
 
                     <Dropdown.Item
                       onClick={handleDownload}

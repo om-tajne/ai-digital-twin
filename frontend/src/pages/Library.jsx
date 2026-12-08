@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, useEffect, useContext, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Button,
   Dropdown,
@@ -9,8 +10,17 @@ import {
 } from 'react-bootstrap'
 import { AuthContext } from '../context/AuthContext'
 import FileCard from '../components/FileCard.jsx'
+import SubjectSelector from '../components/SubjectSelector.jsx'
 import { FASTAPI_API_URL } from '../config'
 import { authFetch, pollPdfTaskStatus } from '../utils/authFetch'
+import {
+  fetchStudentSubjects,
+  mergeSubjectLists,
+  normalizeSubjectLabel,
+  removeLocalSubject,
+  resolveCanonicalSubjectName,
+  saveStudentSubject,
+} from '../utils/subjectStore'
 
 const API_BASE_URL = FASTAPI_API_URL
 
@@ -20,9 +30,11 @@ const normalizeQuery = (value = '') => {
 
 export default function Library() {
   const { user } = useContext(AuthContext)
+  const navigate = useNavigate()
   const studentId = user?.student_id
 
   const [documents, setDocuments] = useState([])
+  const [savedSubjects, setSavedSubjects] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedSubject, setSelectedSubject] = useState('All')
   const [sortMode, setSortMode] = useState('recent')
@@ -32,12 +44,14 @@ export default function Library() {
   const [isUploading, setIsUploading] = useState(false)
 
   const [showUploadModal, setShowUploadModal] = useState(false)
-  const [uploadFile, setUploadFile] = useState(null)
+  const [uploadFiles, setUploadFiles] = useState([])
   const [uploadSubject, setUploadSubject] = useState('')
   const [uploadError, setUploadError] = useState('')
   const [uploadSuccess, setUploadSuccess] = useState('')
 
   const [itemToDelete, setItemToDelete] = useState(null)
+  const [subjectToDelete, setSubjectToDelete] = useState(null)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   const fileInputRef = useRef(null)
 
@@ -81,6 +95,8 @@ export default function Library() {
       setLoadError('')
       const fetchedDocuments = await loadDocumentsList(studentId)
       setDocuments(fetchedDocuments)
+      const fetchedSubjects = await fetchStudentSubjects(studentId, fetchedDocuments)
+      setSavedSubjects(fetchedSubjects)
     } catch (error) {
       console.error('Failed to fetch documents:', error)
       setLoadError(
@@ -100,6 +116,10 @@ export default function Library() {
         if (!cancelled) {
           setDocuments(fetchedDocuments)
           setLoadError('')
+          const fetchedSubjects = await fetchStudentSubjects(studentId, fetchedDocuments)
+          if (!cancelled) {
+            setSavedSubjects(fetchedSubjects)
+          }
         }
       } catch (error) {
         console.error('Failed to fetch documents:', error)
@@ -125,27 +145,56 @@ export default function Library() {
     const subjectMap = new Map()
 
     documents.forEach((document) => {
-      const subject =
-        document.subject?.trim() || 'Uncategorized'
+      const rawSubject =
+        normalizeSubjectLabel(document.subject) || 'Uncategorized'
+      const key = rawSubject.toLowerCase()
 
-      if (!subjectMap.has(subject)) {
-        subjectMap.set(subject, {
-          name: subject,
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, {
+          name: rawSubject,
           count: 0,
           documents: [],
         })
       }
 
-      const subjectData = subjectMap.get(subject)
+      const subjectData = subjectMap.get(key)
 
       subjectData.count += 1
       subjectData.documents.push(document)
     })
 
+    savedSubjects.forEach((savedName) => {
+      const cleaned = normalizeSubjectLabel(savedName)
+      if (!cleaned) return
+      const key = cleaned.toLowerCase()
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, {
+          name: cleaned,
+          count: 0,
+          documents: [],
+        })
+      }
+    })
+
     return Array.from(subjectMap.values()).sort((a, b) =>
       a.name.localeCompare(b.name)
     )
-  }, [documents])
+  }, [documents, savedSubjects])
+
+  const dropdownSubjects = useMemo(
+    () => mergeSubjectLists(savedSubjects, documents.map((d) => d.subject)),
+    [savedSubjects, documents]
+  )
+
+  const handleAddSubject = async (rawName) => {
+    const { subject: canonical, subjects: nextSubjects } = await saveStudentSubject(
+      studentId,
+      rawName,
+      dropdownSubjects
+    )
+    setSavedSubjects(mergeSubjectLists(savedSubjects, nextSubjects))
+    return canonical
+  }
 
   // ---------------------------------------------------------
   // SEARCH
@@ -156,11 +205,13 @@ export default function Library() {
   const filteredDocuments = useMemo(() => {
     let result = [...documents]
 
-    // Subject filter
+    // Subject filter (case-insensitive)
     if (selectedSubject !== 'All') {
+      const targetSubjectLow = selectedSubject.toLowerCase()
       result = result.filter(
         (document) =>
-          document.subject === selectedSubject
+          (normalizeSubjectLabel(document.subject) || 'Uncategorized').toLowerCase() ===
+          targetSubjectLow
       )
     }
 
@@ -231,7 +282,7 @@ export default function Library() {
 
   const resetUploadModal = () => {
     setShowUploadModal(false)
-    setUploadFile(null)
+    setUploadFiles([])
     setUploadSubject('')
     setUploadError('')
     setUploadSuccess('')
@@ -241,142 +292,151 @@ export default function Library() {
     }
   }
 
-  const handleSelectFile = (event) => {
-    const selectedFile = event.target.files?.[0]
+  const handleSelectFiles = (event) => {
+    const incoming = Array.from(event.target.files || [])
 
     setUploadError('')
     setUploadSuccess('')
 
-    if (!selectedFile) {
-      setUploadFile(null)
-      return
+    if (!incoming.length) return
+
+    const valid = []
+    const rejected = []
+
+    for (const selectedFile of incoming) {
+      const isPDF =
+        selectedFile.type === 'application/pdf' ||
+        selectedFile.name.toLowerCase().endsWith('.pdf')
+
+      if (!isPDF) {
+        rejected.push(selectedFile.name)
+      } else {
+        valid.push(selectedFile)
+      }
     }
 
-    const isPDF =
-      selectedFile.type === 'application/pdf' ||
-      selectedFile.name
-        .toLowerCase()
-        .endsWith('.pdf')
-
-    if (!isPDF) {
-      setUploadFile(null)
+    if (rejected.length) {
       setUploadError(
-        'Only PDF files are supported.'
+        `Only PDF files are supported. Skipped: ${rejected.join(', ')}`
       )
-      return
     }
 
-    setUploadFile(selectedFile)
+    if (valid.length) {
+      setUploadFiles((prev) => {
+        const seen = new Set(prev.map((f) => `${f.name.toLowerCase()}::${f.size}`))
+        const added = valid.filter((f) => {
+          const k = `${f.name.toLowerCase()}::${f.size}`
+          if (seen.has(k)) return false
+          seen.add(k)
+          return true
+        })
+        return [...prev, ...added]
+      })
+    }
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = ''
+    }
   }
 
   const handleUpload = async () => {
     setUploadError('')
     setUploadSuccess('')
 
-    if (!uploadSubject.trim()) {
-      setUploadError(
-        'Please enter the subject name.'
-      )
+    const cleanSubject = normalizeSubjectLabel(uploadSubject)
+    if (!cleanSubject) {
+      setUploadError('Please select or enter the subject name.')
       return
     }
 
-    if (!uploadFile) {
-      setUploadError(
-        'Please select a PDF file.'
-      )
+    if (!uploadFiles.length) {
+      setUploadError('Please select at least one PDF file.')
       return
     }
 
     if (!user?.student_id) {
-      setUploadError(
-        'Student ID not found. Please login again.'
-      )
+      setUploadError('Student ID not found. Please login again.')
       return
     }
 
     try {
       setIsUploading(true)
+      const canonicalSubject =
+        (await handleAddSubject(cleanSubject)) ||
+        resolveCanonicalSubjectName(cleanSubject, dropdownSubjects)
+      setUploadSubject(canonicalSubject)
 
-      const formData = new FormData()
+      let uploadedCount = 0
+      const failedList = []
+      const totalFiles = uploadFiles.length
+      let doneFiles = 0
 
-      formData.append(
-        'file',
-        uploadFile
+      setUploadSuccess(
+        totalFiles === 1
+          ? `Uploading "${uploadFiles[0].name}"...`
+          : `Uploading & indexing ${totalFiles} PDFs in parallel...`
       )
 
-      formData.append(
-        'subject',
-        uploadSubject.trim()
-      )
+      await Promise.all(
+        uploadFiles.map(async (currentFile) => {
+          try {
+            const formData = new FormData()
+            formData.append('file', currentFile)
+            formData.append('subject', canonicalSubject)
+            formData.append('student_id', user.student_id)
 
-      formData.append(
-        'student_id',
-        user.student_id
-      )
+            const response = await authFetch(`${API_BASE_URL}/upload-pdf`, {
+              method: 'POST',
+              body: formData,
+            })
 
-      const response = await authFetch(
-        `${API_BASE_URL}/upload-pdf`,
-        {
-          method: 'POST',
-          body: formData,
-        }
-      )
-
-      const data = await response.json()
-
-      if (!response.ok) {
-        throw new Error(
-          data.detail ||
-            'PDF upload failed.'
-        )
-      }
-
-      if (data.status === 'queued' && data.task_id) {
-        setUploadSuccess(`${uploadFile.name} uploaded — indexing AI chunks...`)
-        const finalStatus = await pollPdfTaskStatus(API_BASE_URL, data.task_id, {
-          onStatus: (st) => {
-            if (st.status === 'processing') {
-              setUploadSuccess(`Extracting & embedding ${uploadFile.name}...`)
+            const data = await response.json().catch(() => ({}))
+            if (!response.ok) {
+              failedList.push(`${currentFile.name} (${data.detail || 'failed'})`)
+              return
             }
-          },
-        })
-        const chunksCount = finalStatus?.chunks_created ?? data.chunks_created ?? 0
-        setUploadSuccess(
-          chunksCount > 0
-            ? `${uploadFile.name} indexed into ${chunksCount} AI chunks!`
-            : `${uploadFile.name} uploaded and queued successfully.`
-        )
-      } else {
-        setUploadSuccess(
-          `${uploadFile.name} uploaded successfully.`
-        )
-      }
 
-      // Refresh library
+            if (data.status === 'queued' && data.task_id) {
+              await pollPdfTaskStatus(API_BASE_URL, data.task_id)
+            }
+            uploadedCount += 1
+          } catch (fileErr) {
+            failedList.push(`${currentFile.name} (${fileErr.message || 'error'})`)
+          } finally {
+            doneFiles += 1
+            if (totalFiles > 1 && doneFiles < totalFiles) {
+              setUploadSuccess(`Processed ${doneFiles}/${totalFiles} PDFs...`)
+            }
+          }
+        })
+      )
+
       await fetchDocuments()
 
-      setUploadFile(null)
-      setUploadSubject('')
-
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
+      if (uploadedCount > 0) {
+        setUploadSuccess(
+          `${uploadedCount} PDF${uploadedCount === 1 ? '' : 's'} uploaded under "${canonicalSubject}"!`
+        )
+      } else {
+        setUploadSuccess('')
       }
 
-      // Keep success message visible briefly
-      setTimeout(() => {
-        setShowUploadModal(false)
-        setUploadSuccess('')
-      }, 1200)
+      if (failedList.length > 0) {
+        setUploadError(`Could not upload: ${failedList.join('; ')}`)
+      } else {
+        setUploadFiles([])
+        setUploadSubject('')
+        if (fileInputRef.current) {
+          fileInputRef.current.value = ''
+        }
+        setTimeout(() => {
+          setShowUploadModal(false)
+          setUploadSuccess('')
+        }, 1200)
+      }
     } catch (error) {
-      console.error(
-        'Upload error:',
-        error
-      )
-
-      setUploadError(
-        error.message ||
-          'Something went wrong while uploading.'
-      )
+      console.error('Upload error:', error)
+      setUploadError(error.message || 'Something went wrong while uploading.')
     } finally {
       setIsUploading(false)
     }
@@ -390,65 +450,108 @@ export default function Library() {
     setItemToDelete(document)
   }
 
+  const handleOpenDeleteSubject = (subjectName) => {
+    setSubjectToDelete(subjectName)
+  }
+
   const handleConfirmDelete = async () => {
-  if (!itemToDelete) return
+    if (!itemToDelete || isDeleting) return
 
-  try {
-    const response = await authFetch(
-      `${API_BASE_URL}/documents/${itemToDelete.id}`,
-      {
-        method: 'DELETE',
-      }
-    )
-
-    const data = await response.json()
-
-    if (!response.ok) {
-      throw new Error(
-        data.detail || 'Failed to delete document.'
+    try {
+      setIsDeleting(true)
+      const response = await authFetch(
+        `${API_BASE_URL}/documents/${itemToDelete.id}`,
+        {
+          method: 'DELETE',
+        }
       )
-    }
 
-    // Remove from UI only after successful backend deletion
-    setDocuments((previous) =>
-      previous.filter(
-        (document) =>
-          document.id !== itemToDelete.id
-      )
-    )
+      const data = await response.json().catch(() => ({}))
 
-    // If deleted document was the selected subject,
-    // check whether any documents remain for that subject
-    if (
-      selectedSubject === itemToDelete.subject
-    ) {
-      const remainingInSubject =
-        documents.filter(
-          (document) =>
-            document.id !== itemToDelete.id &&
-            document.subject ===
-              itemToDelete.subject
+      if (!response.ok) {
+        throw new Error(
+          data.detail || 'Failed to delete document.'
         )
+      }
 
-      if (remainingInSubject.length === 0) {
+      const nextDocs = documents.filter(
+        (document) => document.id !== itemToDelete.id
+      )
+      setDocuments(nextDocs)
+
+      const subjLabel = normalizeSubjectLabel(itemToDelete.subject)
+      if (
+        subjLabel &&
+        subjLabel.toLowerCase() !== 'general' &&
+        subjLabel.toLowerCase() !== 'uncategorized'
+      ) {
+        setSavedSubjects((prev) => {
+          const exists = prev.some(
+            (subj) =>
+              normalizeSubjectLabel(subj).toLowerCase() ===
+              subjLabel.toLowerCase()
+          )
+          return exists ? prev : [...prev, subjLabel]
+        })
+      }
+
+      setItemToDelete(null)
+    } catch (error) {
+      console.error('Delete error:', error)
+      alert(
+        error.message ||
+          'Something went wrong while deleting the document.'
+      )
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  const handleConfirmDeleteSubject = async () => {
+    if (!subjectToDelete || !studentId || isDeleting) return
+
+    try {
+      setIsDeleting(true)
+      const response = await authFetch(
+        `${API_BASE_URL}/subjects/${encodeURIComponent(studentId)}?subject=${encodeURIComponent(subjectToDelete)}&mode=reset_subject`,
+        {
+          method: 'DELETE',
+        }
+      )
+
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.detail || 'Failed to delete subject.')
+      }
+
+      const targetLow = normalizeSubjectLabel(subjectToDelete).toLowerCase()
+      setDocuments((previous) =>
+        previous.filter(
+          (document) =>
+            normalizeSubjectLabel(document.subject).toLowerCase() !== targetLow
+        )
+      )
+      removeLocalSubject(studentId, subjectToDelete)
+      setSavedSubjects((prev) =>
+        Array.isArray(data.subjects)
+          ? data.subjects
+          : prev.filter(
+              (subj) => normalizeSubjectLabel(subj).toLowerCase() !== targetLow
+            )
+      )
+
+      if (normalizeSubjectLabel(selectedSubject).toLowerCase() === targetLow) {
         setSelectedSubject('All')
       }
+
+      setSubjectToDelete(null)
+    } catch (error) {
+      console.error('Delete subject error:', error)
+      alert(error.message || 'Something went wrong while deleting the subject.')
+    } finally {
+      setIsDeleting(false)
     }
-
-    setItemToDelete(null)
-
-  } catch (error) {
-    console.error(
-      'Delete error:',
-      error
-    )
-
-    alert(
-      error.message ||
-        'Something went wrong while deleting the document.'
-    )
   }
-}
 
   // ---------------------------------------------------------
   // SUBJECT SELECTION
@@ -752,8 +855,9 @@ export default function Library() {
                 </button>
 
                 {subjects.map((subject, index) => (
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     className={`subject-card ${
                       selectedSubject === subject.name
                         ? 'subject-card-active'
@@ -765,6 +869,12 @@ export default function Library() {
                         subject.name
                       )
                     }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        handleSubjectClick(subject.name)
+                      }
+                    }}
                   >
                     <div className="subject-card-top">
 
@@ -774,12 +884,26 @@ export default function Library() {
                         <i className="bi bi-folder-fill" />
                       </div>
 
-                      {selectedSubject ===
-                        subject.name && (
-                        <span className="subject-selected">
-                          Selected
-                        </span>
-                      )}
+                      <div className="d-flex align-items-center gap-2">
+                        {selectedSubject ===
+                          subject.name && (
+                          <span className="subject-selected">
+                            Selected
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger border-0 py-1 px-2"
+                          title={`Delete ${subject.name}`}
+                          aria-label={`Delete subject ${subject.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleOpenDeleteSubject(subject.name)
+                          }}
+                        >
+                          <i className="bi bi-trash3" />
+                        </button>
+                      </div>
                     </div>
 
                     <div
@@ -803,7 +927,7 @@ export default function Library() {
 
                       <i className="bi bi-arrow-up-right" />
                     </div>
-                  </button>
+                  </div>
                 ))}
 
               </div>
@@ -838,7 +962,31 @@ export default function Library() {
                 </p>
               </div>
 
-              <Dropdown align="end">
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                {selectedSubject !== 'All' && filteredDocuments.length > 0 && (
+                  <Button
+                    variant="primary"
+                    className="library-primary-btn"
+                    onClick={() =>
+                      navigate(`/test?subject=${encodeURIComponent(selectedSubject)}`)
+                    }
+                  >
+                    <i className="bi bi-lightning-charge-fill me-2" />
+                    Practice {selectedSubject}
+                  </Button>
+                )}
+
+                {selectedSubject !== 'All' && (
+                  <Button
+                    variant="outline-danger"
+                    onClick={() => handleOpenDeleteSubject(selectedSubject)}
+                  >
+                    <i className="bi bi-trash3 me-2" />
+                    Delete Subject
+                  </Button>
+                )}
+
+                <Dropdown align="end">
                 <Dropdown.Toggle
                   variant="dark"
                   className="library-sort-btn"
@@ -900,6 +1048,7 @@ export default function Library() {
                   </Dropdown.Item>
                 </Dropdown.Menu>
               </Dropdown>
+              </div>
 
             </div>
 
@@ -972,6 +1121,9 @@ export default function Library() {
                       onClick={() =>
                         handleOpenFile(file)
                       }
+                      onPractice={(f) =>
+                        navigate(`/test?document_id=${encodeURIComponent(f.id)}`)
+                      }
                       onDelete={() =>
                         handleDelete(file)
                       }
@@ -1029,7 +1181,7 @@ export default function Library() {
               </Modal.Title>
 
               <div className="upload-modal-subtitle">
-                Add a PDF to your study library
+                Choose or add a subject and upload one or more PDFs
               </div>
             </div>
           </Modal.Header>
@@ -1059,32 +1211,33 @@ export default function Library() {
                 Subject Name
               </Form.Label>
 
-              <Form.Control
-                type="text"
-                placeholder="e.g. Operating Systems"
+              <SubjectSelector
+                inputId="librarySubjectInput"
                 value={uploadSubject}
-                onChange={(event) => {
-                  setUploadSubject(
-                    event.target.value
-                  )
+                onChange={(val) => {
+                  setUploadSubject(val)
                   setUploadError('')
                 }}
+                subjects={dropdownSubjects}
+                onAddSubject={handleAddSubject}
                 disabled={isUploading}
+                variant="dark"
+                placeholder="Select from dropdown or type new subject"
               />
 
               <Form.Text>
-                Enter the subject related to this PDF.
+                Select a saved subject or type a new name to add it for next time.
               </Form.Text>
             </Form.Group>
 
             <Form.Group>
               <Form.Label>
-                PDF Document
+                PDF Documents
               </Form.Label>
 
               <div
                 className={`upload-drop-zone ${
-                  uploadFile
+                  uploadFiles.length > 0
                     ? 'upload-drop-zone-selected'
                     : ''
                 }`}
@@ -1097,46 +1250,66 @@ export default function Library() {
                   ref={fileInputRef}
                   type="file"
                   accept=".pdf,application/pdf"
+                  multiple
                   hidden
                   onChange={
-                    handleSelectFile
+                    handleSelectFiles
                   }
                   disabled={isUploading}
                 />
 
-                {uploadFile ? (
+                {uploadFiles.length > 0 ? (
                   <>
                     <div className="upload-selected-icon">
                       <i className="bi bi-file-earmark-pdf-fill" />
                     </div>
 
                     <div className="upload-selected-name">
-                      {uploadFile.name}
+                      {uploadFiles.length}{' '}
+                      {uploadFiles.length === 1 ? 'PDF selected' : 'PDFs selected'}
                     </div>
 
-                    <div className="upload-selected-size">
-                      {(
-                        uploadFile.size /
-                        1024 /
-                        1024
-                      ).toFixed(2)}{' '}
-                      MB
+                    <div className="d-flex flex-column gap-1 w-100 mt-2 px-2 text-start">
+                      {uploadFiles.map((f, idx) => (
+                        <div
+                          key={`${f.name}-${f.size}-${idx}`}
+                          className="d-flex align-items-center justify-content-between gap-2 px-2 py-1 rounded"
+                          style={{ background: 'rgba(15, 23, 42, 0.7)', fontSize: '12.5px' }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-truncate text-light" title={f.name}>
+                            {f.name}{' '}
+                            <span className="text-secondary">
+                              ({(f.size / 1024).toFixed(0)} KB)
+                            </span>
+                          </span>
+                          {!isUploading && (
+                            <button
+                              type="button"
+                              className="btn btn-link btn-sm text-danger p-0 text-decoration-none"
+                              aria-label={`Remove ${f.name}`}
+                              onClick={() =>
+                                setUploadFiles((prev) =>
+                                  prev.filter((_, itemIdx) => itemIdx !== idx)
+                                )
+                              }
+                            >
+                              <i className="bi bi-x-lg" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
 
                     <button
                       type="button"
-                      className="upload-change-btn"
+                      className="upload-change-btn mt-2"
                       onClick={(event) => {
                         event.stopPropagation()
-
-                        if (
-                          fileInputRef.current
-                        ) {
-                          fileInputRef.current.click()
-                        }
+                        fileInputRef.current?.click()
                       }}
                     >
-                      Change PDF
+                      + Add more PDFs
                     </button>
                   </>
                 ) : (
@@ -1146,11 +1319,11 @@ export default function Library() {
                     </div>
 
                     <div className="upload-drop-title">
-                      Choose a PDF
+                      Choose PDF(s)
                     </div>
 
                     <div className="upload-drop-text">
-                      Click here to browse your files
+                      Click here to select one or multiple PDFs
                     </div>
 
                     <div className="upload-drop-format">
@@ -1179,7 +1352,7 @@ export default function Library() {
               onClick={handleUpload}
               disabled={
                 isUploading ||
-                !uploadFile ||
+                uploadFiles.length === 0 ||
                 !uploadSubject.trim()
               }
             >
@@ -1194,7 +1367,9 @@ export default function Library() {
               ) : (
                 <>
                   <i className="bi bi-cloud-arrow-up me-2" />
-                  Upload PDF
+                  {uploadFiles.length > 1
+                    ? `Upload ${uploadFiles.length} PDFs`
+                    : 'Upload PDF'}
                 </>
               )}
             </Button>
@@ -1203,14 +1378,14 @@ export default function Library() {
         </Modal>
 
         {/* =====================================================
-            DELETE MODAL
+            DELETE DOCUMENT MODAL
         ====================================================== */}
 
         <Modal
           show={itemToDelete !== null}
-          onHide={() =>
-            setItemToDelete(null)
-          }
+          onHide={() => {
+            if (!isDeleting) setItemToDelete(null)
+          }}
           centered
           contentClassName="library-delete-modal"
         >
@@ -1259,6 +1434,87 @@ export default function Library() {
 
             <div className="delete-note">
               <i className="bi bi-info-circle me-2" />
+              This action cannot be undone. Your subject and learning progress will remain intact.
+            </div>
+
+          </Modal.Body>
+
+          <Modal.Footer className="border-0">
+
+            <Button
+              variant="dark"
+              className="upload-cancel-btn"
+              disabled={isDeleting}
+              onClick={() =>
+                setItemToDelete(null)
+              }
+            >
+              Cancel
+            </Button>
+
+            <Button
+              className="delete-confirm-btn"
+              disabled={isDeleting}
+              onClick={
+                handleConfirmDelete
+              }
+            >
+              <i className="bi bi-trash3 me-2" />
+              {isDeleting ? 'Deleting...' : 'Delete'}
+            </Button>
+
+          </Modal.Footer>
+        </Modal>
+
+        {/* =====================================================
+            DELETE SUBJECT MODAL
+        ====================================================== */}
+
+        <Modal
+          show={subjectToDelete !== null}
+          onHide={() => {
+            if (!isDeleting) setSubjectToDelete(null)
+          }}
+          centered
+          contentClassName="library-delete-modal"
+        >
+          <Modal.Header
+            closeButton
+            closeVariant="white"
+            className="border-0"
+          >
+            <Modal.Title>
+              Delete Subject
+            </Modal.Title>
+          </Modal.Header>
+
+          <Modal.Body>
+
+            <div className="delete-warning-icon">
+              <i className="bi bi-folder-x" />
+            </div>
+
+            <h5>
+              Delete &quot;{subjectToDelete}&quot;?
+            </h5>
+
+            <div
+              className="p-3 rounded-3 mt-3 text-start"
+              style={{
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.45)',
+              }}
+            >
+              <div className="fw-semibold" style={{ fontSize: '0.92rem', color: '#fca5a5' }}>
+                Delete notes &amp; reset all progress for this subject
+              </div>
+              <div className="mt-1" style={{ fontSize: '0.82rem', color: '#cbd5e1' }}>
+                Removes notes, mastery scores, study planner tasks, saved subject, and struggle metrics across all 4 pages for &quot;{subjectToDelete}&quot;.
+              </div>
+            </div>
+
+            <div className="delete-note mt-3">
+              <i className="bi bi-info-circle me-2" />
               This action cannot be undone.
             </div>
 
@@ -1269,21 +1525,19 @@ export default function Library() {
             <Button
               variant="dark"
               className="upload-cancel-btn"
-              onClick={() =>
-                setItemToDelete(null)
-              }
+              disabled={isDeleting}
+              onClick={() => setSubjectToDelete(null)}
             >
               Cancel
             </Button>
 
             <Button
               className="delete-confirm-btn"
-              onClick={
-                handleConfirmDelete
-              }
+              disabled={isDeleting}
+              onClick={handleConfirmDeleteSubject}
             >
               <i className="bi bi-trash3 me-2" />
-              Delete
+              {isDeleting ? 'Deleting...' : 'Delete Subject & Reset All'}
             </Button>
 
           </Modal.Footer>

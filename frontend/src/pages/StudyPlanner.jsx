@@ -6,6 +6,11 @@ import {
   prefetchTargetedPractice,
   warmTopicsInBackend,
 } from "../utils/practicePrefetch";
+import {
+  fetchStudentSubjects,
+  mergeSubjectLists,
+  normalizeSubjectLabel,
+} from "../utils/subjectStore";
 
 const API_BASE_URL = FASTAPI_API_URL;
 
@@ -111,6 +116,8 @@ function priorityStyle(priority) {
 }
 
 function normalizeTask(task) {
+  const completedToday = Boolean(task.completed_today);
+  const repetition = Number(task.repetition || 0);
   return {
     id: task.schedule_id,
     topic: task.topic || "Study Task",
@@ -118,9 +125,12 @@ function normalizeTask(task) {
     priority: String(task.priority || "LOW").toUpperCase(),
     scheduledDate: String(task.scheduled_date || "").slice(0, 10),
     duration: Number(task.estimated_minutes || 15),
-    completed: Boolean(task.completed_today),
+    completed: completedToday,
+    // SM-2 resets repetition_number to 0 on quality < 3 ("Still hard"), while "Revised" always gives >= 1.
+    markedHardToday: completedToday && repetition === 0,
+    lastReviewedAt: task.last_reviewed_at || null,
     struggleScore: Number(task.struggle_score || 0),
-    repetition: Number(task.repetition || 0),
+    repetition,
     easeFactor: Number(task.ease_factor || 2.5),
     intervalDays: Number(task.interval_days || 1),
     status: task.status || "PENDING",
@@ -142,6 +152,8 @@ export default function StudyPlanner() {
     allTasks: [],
   });
   const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [subjectFilter, setSubjectFilter] = useState("ALL");
+  const [savedSubjects, setSavedSubjects] = useState([]);
   const [maxDailyMinutes, setMaxDailyMinutes] = useState(60);
   const [loading, setLoading] = useState(Boolean(studentId));
   const [error, setError] = useState(
@@ -276,29 +288,70 @@ export default function StudyPlanner() {
     };
   }, [studentId, loadPlanData]);
 
+  useEffect(() => {
+    if (!studentId) return undefined;
+    let cancelled = false;
+    fetchStudentSubjects(studentId).then((list) => {
+      if (!cancelled) setSavedSubjects(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId]);
+
   // ------------------------------------------------------------
   // DERIVED DATA
   // ------------------------------------------------------------
 
+  const availableSubjects = useMemo(
+    () =>
+      mergeSubjectLists(
+        savedSubjects,
+        plan.allTasks.map((t) => t.subject)
+      ),
+    [savedSubjects, plan.allTasks]
+  );
+
+  const activeSubjectFilter = useMemo(() => {
+    if (subjectFilter === "ALL") return "ALL";
+    const low = normalizeSubjectLabel(subjectFilter).toLowerCase();
+    const match = availableSubjects.find(
+      (s) => normalizeSubjectLabel(s).toLowerCase() === low
+    );
+    return match || "ALL";
+  }, [subjectFilter, availableSubjects]);
+
+  const filteredPlan = useMemo(() => {
+    if (activeSubjectFilter === "ALL") return plan;
+    const targetLow = activeSubjectFilter.toLowerCase();
+    const matches = (t) =>
+      normalizeSubjectLabel(t.subject).toLowerCase() === targetLow;
+    return {
+      todayTasks: plan.todayTasks.filter(matches),
+      completedToday: plan.completedToday.filter(matches),
+      allTasks: plan.allTasks.filter(matches),
+    };
+  }, [plan, activeSubjectFilter]);
+
   // Tasks to review on the selected day (today also shows what was finished today)
   const dayTasks = useMemo(() => {
     if (selectedDate === todayKey) {
-      return [...plan.todayTasks, ...plan.completedToday];
+      return [...filteredPlan.todayTasks, ...filteredPlan.completedToday];
     }
-    return plan.allTasks.filter((task) => task.scheduledDate === selectedDate);
-  }, [plan, selectedDate, todayKey]);
+    return filteredPlan.allTasks.filter((task) => task.scheduledDate === selectedDate);
+  }, [filteredPlan, selectedDate, todayKey]);
 
   // Every future review, oldest first (completed-today tasks show their NEXT review date)
   const upcomingTasks = useMemo(
     () =>
-      plan.allTasks
+      filteredPlan.allTasks
         .filter((task) => task.scheduledDate > todayKey)
         .sort(
           (a, b) =>
             a.scheduledDate.localeCompare(b.scheduledDate) ||
             b.struggleScore - a.struggleScore
         ),
-    [plan, todayKey]
+    [filteredPlan, todayKey]
   );
 
   const upcomingByDate = useMemo(() => {
@@ -316,15 +369,15 @@ export default function StudyPlanner() {
       const key = addDays(todayKey, i);
       const tasks =
         key === todayKey
-          ? plan.todayTasks
-          : plan.allTasks.filter((task) => task.scheduledDate === key);
+          ? filteredPlan.todayTasks
+          : filteredPlan.allTasks.filter((task) => task.scheduledDate === key);
       return {
         key,
         count: tasks.length,
         minutes: tasks.reduce((sum, task) => sum + task.duration, 0),
       };
     });
-  }, [plan, todayKey]);
+  }, [filteredPlan, todayKey]);
 
   const completedCount = dayTasks.filter((task) => task.completed).length;
   const pendingTasks = dayTasks.filter((task) => !task.completed);
@@ -336,7 +389,8 @@ export default function StudyPlanner() {
     100,
     Math.round((pendingMinutes / Math.max(1, maxDailyMinutes)) * 100)
   );
-  const hasAnyTasks = plan.allTasks.length > 0;
+  const hasAnyTasks = filteredPlan.allTasks.length > 0;
+  const hasTotalTasks = plan.allTasks.length > 0;
 
   // ------------------------------------------------------------
   // ACTIONS
@@ -423,7 +477,6 @@ export default function StudyPlanner() {
           <div className="sp-header">
             <div>
               <div className="sp-badge">
-                <span className="sp-dot" />
                 Spaced Repetition Planner
               </div>
               <h3 className="sp-title">Study Planner</h3>
@@ -434,6 +487,25 @@ export default function StudyPlanner() {
             </div>
 
             <div className="sp-actions">
+              {availableSubjects.length > 0 && (
+                <label className="sp-field">
+                  <span>Subject</span>
+                  <select
+                    className="sp-input"
+                    value={activeSubjectFilter}
+                    onChange={(e) => setSubjectFilter(e.target.value)}
+                    disabled={loading}
+                  >
+                    <option value="ALL">All Subjects</option>
+                    {availableSubjects.map((subj) => (
+                      <option key={subj} value={subj}>
+                        {subj}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
               <label className="sp-field">
                 <span>Daily limit</span>
                 <select
@@ -540,13 +612,43 @@ export default function StudyPlanner() {
           ) : !hasAnyTasks ? (
             <div className="sp-state">
               <i className="bi bi-journal-check text-info" style={{ fontSize: 34 }} />
-              <h5 className="mt-2 text-light">No revision tasks yet</h5>
+              <h5 className="mt-2 text-light">
+                {hasTotalTasks && activeSubjectFilter !== "ALL"
+                  ? `No revision tasks for "${activeSubjectFilter}"`
+                  : "No revision tasks yet"}
+              </h5>
               <p className="sp-muted mb-3">
-                Take a practice test and your weak topics will be scheduled here automatically.
+                {hasTotalTasks && activeSubjectFilter !== "ALL"
+                  ? `Take a practice quiz or viva on ${activeSubjectFilter} to schedule topics for it.`
+                  : "Take a practice test and your weak topics will be scheduled here automatically."}
               </p>
-              <button type="button" className="sp-btn-primary" onClick={() => navigate("/test")}>
-                <i className="bi bi-lightning-charge-fill me-1" /> Take a practice test
-              </button>
+              <div className="d-flex justify-content-center gap-2 flex-wrap">
+                {hasTotalTasks && activeSubjectFilter !== "ALL" && (
+                  <button
+                    type="button"
+                    className="sp-btn-secondary"
+                    onClick={() => setSubjectFilter("ALL")}
+                  >
+                    Show All Subjects
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sp-btn-primary"
+                  onClick={() =>
+                    navigate(
+                      activeSubjectFilter !== "ALL"
+                        ? `/test?subject=${encodeURIComponent(activeSubjectFilter)}`
+                        : "/test"
+                    )
+                  }
+                >
+                  <i className="bi bi-lightning-charge-fill me-1" />{" "}
+                  {activeSubjectFilter !== "ALL"
+                    ? `Practice ${activeSubjectFilter}`
+                    : "Take a practice test"}
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -634,34 +736,62 @@ export default function StudyPlanner() {
                     const style = priorityStyle(task.priority);
                     const busy = busyTask === task.id;
                     const scorePct = Math.max(4, Math.min(100, Math.round((task.struggleScore / 1.5) * 100)));
+                    const isFutureDay = selectedDate > todayKey;
+                    const isDoneForSelectedDay = Boolean(task.completed && !isFutureDay);
+                    const nextDayText = task.scheduledDate
+                      ? relativeDayLabel(task.scheduledDate, todayKey)
+                      : "tomorrow";
 
                     return (
                       <div
-                        className={`sp-item ${task.completed ? "sp-item-done" : ""}`}
-                        key={`${task.id}-${task.completed ? "d" : "p"}`}
+                        className={`sp-item ${isDoneForSelectedDay ? "sp-item-done" : ""}`}
+                        key={`${task.id}-${isDoneForSelectedDay ? "d" : "p"}`}
                       >
                         <div className="sp-rank" style={{ borderColor: style.border, color: style.color }}>
-                          {task.completed ? <i className="bi bi-check-lg" /> : `#${index + 1}`}
+                          {isDoneForSelectedDay ? (
+                            <i className={task.markedHardToday ? "bi bi-arrow-repeat" : "bi bi-check-lg"} />
+                          ) : (
+                            `#${index + 1}`
+                          )}
                         </div>
 
                         <div className="sp-info-col">
                           <div className="sp-title-row">
                             <span className="sp-topic">{task.topic}</span>
                             <span className="sp-pill">{task.subject}</span>
-                            {task.completed ? (
-                              <span
-                                className="sp-badge-sm"
-                                style={{ color: "#34d399", background: "rgba(16,185,129,0.15)", border: "1px solid rgba(16,185,129,0.35)" }}
-                              >
-                                Revised today
-                              </span>
+                            {isDoneForSelectedDay ? (
+                              task.markedHardToday ? (
+                                <span
+                                  className="sp-badge-sm"
+                                  style={{ color: "#fbbf24", background: "rgba(245,158,11,0.15)", border: "1px solid rgba(245,158,11,0.35)" }}
+                                >
+                                  Still hard · Retry {nextDayText.toLowerCase()}
+                                </span>
+                              ) : (
+                                <span
+                                  className="sp-badge-sm"
+                                  style={{ color: "#34d399", background: "rgba(16,185,129,0.15)", border: "1px solid rgba(16,185,129,0.35)" }}
+                                >
+                                  Revised today · Next {nextDayText}
+                                </span>
+                              )
                             ) : (
-                              <span
-                                className="sp-badge-sm"
-                                style={{ color: style.color, background: style.bg, border: `1px solid ${style.border}` }}
-                              >
-                                {style.label}
-                              </span>
+                              <>
+                                <span
+                                  className="sp-badge-sm"
+                                  style={{ color: style.color, background: style.bg, border: `1px solid ${style.border}` }}
+                                >
+                                  {style.label}
+                                </span>
+                                {isFutureDay && task.markedHardToday && (
+                                  <span
+                                    className="sp-badge-sm"
+                                    style={{ color: "#fbbf24", background: "rgba(245,158,11,0.15)", border: "1px solid rgba(245,158,11,0.35)" }}
+                                  >
+                                    Still hard · Retry due
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
 
@@ -682,26 +812,30 @@ export default function StudyPlanner() {
                           </div>
                         </div>
 
-                        {!task.completed && (
+                        {(!task.completed || isFutureDay || task.markedHardToday) && (
                           <div className="sp-action-col">
-                            <button
-                              type="button"
-                              className="sp-btn-go"
-                              disabled={busy}
-                              onClick={() => reviewTask(task, 5)}
-                            >
-                              <i className="bi bi-check2-circle me-1" />
-                              {busy ? "Saving..." : "Revised"}
-                            </button>
-                            <button
-                              type="button"
-                              className="sp-btn-ghost"
-                              disabled={busy}
-                              onClick={() => reviewTask(task, 2)}
-                              title="Still hard - you'll see it again tomorrow"
-                            >
-                              Still hard
-                            </button>
+                            {!task.completed && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="sp-btn-go"
+                                  disabled={busy}
+                                  onClick={() => reviewTask(task, 5)}
+                                >
+                                  <i className="bi bi-check2-circle me-1" />
+                                  {busy ? "Saving..." : "Revised"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="sp-btn-ghost"
+                                  disabled={busy}
+                                  onClick={() => reviewTask(task, 2)}
+                                  title="Still hard - you'll see it again tomorrow"
+                                >
+                                  Still hard
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               className="sp-btn-ghost"
@@ -730,7 +864,6 @@ export default function StudyPlanner() {
             <div className="sp-header sp-header-tight">
               <div>
                 <div className="sp-badge">
-                  <span className="sp-dot" />
                   Coming up
                 </div>
                 <h3 className="sp-title">Upcoming Revisions</h3>
@@ -780,7 +913,11 @@ export default function StudyPlanner() {
                           <span className="sp-up-topic">{task.topic}</span>
                           <span className="sp-pill">{task.subject}</span>
                           <span className="sp-up-meta">
-                            {task.repetition > 0 ? `Review #${task.repetition + 1}` : "First review"}
+                            {task.markedHardToday
+                              ? "Retry (still hard)"
+                              : task.repetition > 0
+                                ? `Review #${task.repetition + 1}`
+                                : "First review"}
                             {" · "}
                             {formatMinutes(task.duration)}
                           </span>
@@ -824,11 +961,6 @@ export default function StudyPlanner() {
           border-radius: 20px; padding: 4px 12px; font-size: 12px; font-weight: 600;
           color: #38bdf8; margin-bottom: 8px;
         }
-        .sp-dot {
-          width: 8px; height: 8px; border-radius: 50%; background: #38bdf8;
-          box-shadow: 0 0 8px #38bdf8; animation: sp-pulse 2s infinite;
-        }
-        @keyframes sp-pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.85); } }
         .sp-title { font-size: 22px; font-weight: 700; color: #fff; margin: 0 0 4px; }
         .sp-desc { color: #94a3b8; font-size: 13px; margin: 0; }
         .sp-desc code {

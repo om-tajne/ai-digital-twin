@@ -25,6 +25,7 @@ import {
   invalidatePrefetchedPractice,
   warmDocumentsInBackend,
 } from '../utils/practicePrefetch'
+import { normalizeSubjectLabel } from '../utils/subjectStore'
 
 const API_URL = FASTAPI_URL
 
@@ -863,6 +864,7 @@ export default function TestPage() {
     selectedSubjects,
     setSelectedSubjects,
   ] = useState([])
+  const [subjectFilter, setSubjectFilter] = useState('ALL')
 
   const [uploadedDocuments, setUploadedDocuments] = useState([])
   const [documentsLoading, setDocumentsLoading] = useState(true)
@@ -942,6 +944,7 @@ export default function TestPage() {
     setSessionState('setup')
     setMode(null)
     setSelectedSubjects([])
+    setSubjectFilter('ALL')
     setGenerationError('')
     setQuestionCount(10)
     setCustomGuidelines('')
@@ -1011,18 +1014,75 @@ export default function TestPage() {
 
   const elapsedLabel = formatDuration(elapsedSeconds)
 
-  const selectedSubjectNames = selectedSubjects.length
-    ? selectedSubjects
-        .map((documentId) => {
-          const document = subjectMap.get(documentId)
-          return (
-            document?.subject ||
-            document?.filename?.replace(/\.pdf$/i, '') ||
-            'Uploaded Notes'
-          )
+  const selectedDocumentsList = useMemo(() => {
+    return selectedSubjects
+      .map((documentId) => subjectMap.get(documentId))
+      .filter(Boolean)
+  }, [selectedSubjects, subjectMap])
+
+  const selectedSubjectNames = useMemo(() => {
+    const byLow = new Map()
+    for (const doc of selectedDocumentsList) {
+      const name =
+        normalizeSubjectLabel(doc?.subject) ||
+        doc?.filename?.replace(/\.pdf$/i, '') ||
+        'Uploaded Notes'
+      const low = name.toLowerCase()
+      if (name && !byLow.has(low)) {
+        byLow.set(low, name)
+      }
+    }
+    return Array.from(byLow.values())
+  }, [selectedDocumentsList])
+
+  const subjectGroups = useMemo(() => {
+    const groups = new Map()
+    for (const doc of uploadedDocuments) {
+      const rawSubject =
+        normalizeSubjectLabel(doc?.subject) ||
+        doc?.filename?.replace(/\.pdf$/i, '') ||
+        'Uploaded Notes'
+      const key = rawSubject.toLowerCase()
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          name: rawSubject,
+          documents: [],
         })
-        .filter(Boolean)
-    : []
+      }
+      groups.get(key).documents.push(doc)
+    }
+    return Array.from(groups.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    )
+  }, [uploadedDocuments])
+
+  const activeSubjectFilter = useMemo(() => {
+    if (subjectFilter === 'ALL') return 'ALL'
+    return subjectGroups.some((g) => g.key === subjectFilter)
+      ? subjectFilter
+      : 'ALL'
+  }, [subjectFilter, subjectGroups])
+
+  const visibleSubjectGroups = useMemo(() => {
+    if (activeSubjectFilter === 'ALL') return subjectGroups
+    return subjectGroups.filter((g) => g.key === activeSubjectFilter)
+  }, [subjectGroups, activeSubjectFilter])
+
+  const completeSubjectScope = useMemo(() => {
+    if (selectedSubjectNames.length !== 1 || !selectedDocumentsList.length) {
+      return null
+    }
+    const targetLow = selectedSubjectNames[0].toLowerCase()
+    const group = subjectGroups.find((g) => g.key === targetLow)
+    if (!group || group.documents.length < 2) return null
+    const allSelected = group.documents.every((d) =>
+      selectedSubjects.includes(d.document_id)
+    )
+    return allSelected
+      ? { subject: group.name, count: group.documents.length }
+      : null
+  }, [selectedSubjectNames, selectedDocumentsList, subjectGroups, selectedSubjects])
 
   useEffect(() => {
     const fetchUploadedDocuments = async () => {
@@ -1080,18 +1140,45 @@ export default function TestPage() {
           )
         }
 
-        const querySub = searchParams.get('subject')?.toLowerCase()
-        const queryTop = searchParams.get('topic')?.toLowerCase()
-        let matchingDoc = null
-        if (querySub || queryTop) {
-          matchingDoc = normalizedDocuments.find((d) =>
-            (querySub && (d.subject?.toLowerCase().includes(querySub) || d.filename?.toLowerCase().includes(querySub))) ||
-            (queryTop && (d.subject?.toLowerCase().includes(queryTop) || d.filename?.toLowerCase().includes(queryTop)))
+        const queryDocId = (searchParams.get('document_id') || '').trim()
+        const querySub = searchParams.get('subject')?.trim().toLowerCase()
+        const queryTop = searchParams.get('topic')?.trim().toLowerCase()
+
+        let preselectedIds = []
+        if (queryDocId) {
+          const exactDoc = normalizedDocuments.find(
+            (d) => String(d.document_id) === queryDocId
           )
+          if (exactDoc) {
+            preselectedIds = [exactDoc.document_id]
+            const subjKey = normalizeSubjectLabel(exactDoc.subject).toLowerCase()
+            if (subjKey) setSubjectFilter(subjKey)
+          }
+        } else if (querySub || queryTop) {
+          const exactSubjDocs = querySub
+            ? normalizedDocuments.filter(
+                (d) => normalizeSubjectLabel(d.subject).toLowerCase() === querySub
+              )
+            : []
+          const matchedDocs = exactSubjDocs.length
+            ? exactSubjDocs
+            : normalizedDocuments.filter(
+                (d) =>
+                  (querySub &&
+                    (d.subject?.toLowerCase().includes(querySub) ||
+                      d.filename?.toLowerCase().includes(querySub))) ||
+                  (queryTop &&
+                    (d.subject?.toLowerCase().includes(queryTop) ||
+                      d.filename?.toLowerCase().includes(queryTop)))
+              )
+          preselectedIds = matchedDocs.map((d) => d.document_id)
+          if (exactSubjDocs.length && querySub) {
+            setSubjectFilter(querySub)
+          }
         }
 
-        if (matchingDoc) {
-          setSelectedSubjects([matchingDoc.document_id])
+        if (preselectedIds.length) {
+          setSelectedSubjects(preselectedIds)
         } else {
           setSelectedSubjects((previous) =>
             previous.filter((documentId) =>
@@ -1152,12 +1239,22 @@ export default function TestPage() {
     setIsGenerating(true)
 
     try {
-      const selectedSubjectNames = selectedDocuments.map((document) =>
-        document.subject || document.filename?.replace(/\.pdf$/i, '') || 'Uploaded Notes'
-      ).filter(Boolean)
-      const topic = selectedSubjectNames.join(', ')
+      const uniqueSubjects = []
+      const seenSubjects = new Set()
+      for (const document of selectedDocuments) {
+        const sName =
+          normalizeSubjectLabel(document.subject) ||
+          document.filename?.replace(/\.pdf$/i, '') ||
+          'Uploaded Notes'
+        const low = sName.toLowerCase()
+        if (sName && !seenSubjects.has(low)) {
+          seenSubjects.add(low)
+          uniqueSubjects.push(sName)
+        }
+      }
+      const topic = uniqueSubjects.join(', ')
       const defaultSubject =
-        selectedSubjectNames.length === 1 ? selectedSubjectNames[0] : 'General'
+        uniqueSubjects.length === 1 ? uniqueSubjects[0] : 'General'
 
       console.log('SELECTED DOCUMENTS:', selectedDocuments)
       console.log('DOCUMENT IDS USED:', selectedDocumentIds)
@@ -1173,6 +1270,7 @@ export default function TestPage() {
             student_id: studentId,
             document_ids: selectedDocumentIds,
             topic,
+            subject: uniqueSubjects.length === 1 ? uniqueSubjects[0] : undefined,
             num_questions: questionCount,
             guidelines: customGuidelines.trim() || undefined,
             mode,
@@ -1195,7 +1293,29 @@ export default function TestPage() {
       let generatedQuestions = normalizeGeneratedQuestions(
         data?.questions,
         defaultSubject
-      )
+      ).map((q) => {
+        if (uniqueSubjects.length === 1) {
+          const currentSubj = normalizeSubjectLabel(q.subjectName)
+          if (!currentSubj || currentSubj.toLowerCase() === 'general') {
+            return { ...q, subjectName: uniqueSubjects[0] }
+          }
+          return q
+        }
+        // When mixing multiple subjects, infer subject from source citation if possible
+        const currentSubj = normalizeSubjectLabel(q.subjectName)
+        if (!currentSubj || currentSubj.toLowerCase() === 'general') {
+          const srcLow = String(q.sourceLabel || '').toLowerCase()
+          const matchedDoc = selectedDocuments.find((doc) => {
+            const fn = String(doc.filename || '').toLowerCase()
+            const stem = fn.replace(/\.pdf$/i, '')
+            return (fn && srcLow.includes(fn)) || (stem && srcLow.includes(stem))
+          })
+          if (matchedDoc?.subject) {
+            return { ...q, subjectName: normalizeSubjectLabel(matchedDoc.subject) }
+          }
+        }
+        return q
+      })
 
       if (mode === 'quiz') {
         generatedQuestions = generatedQuestions.filter(
@@ -1333,6 +1453,35 @@ export default function TestPage() {
         ? previous.filter((id) => id !== documentId)
         : [...previous, documentId]
     )
+  }
+
+  const selectAllInSubjectGroup = (group) => {
+    setGenerationError('')
+    const groupDocIds = group.documents.map((d) => d.document_id)
+    const allAlreadySelected = groupDocIds.every((id) =>
+      selectedSubjects.includes(id)
+    )
+    if (allAlreadySelected) {
+      setSelectedSubjects((prev) =>
+        prev.filter((id) => !groupDocIds.includes(id))
+      )
+      return
+    }
+    const studentId = user?.student_id || user?.id
+    if (studentId && groupDocIds.length) {
+      warmDocumentsInBackend(studentId, groupDocIds)
+    }
+    setSelectedSubjects((prev) => {
+      const next = new Set(prev)
+      groupDocIds.forEach((id) => next.add(id))
+      return Array.from(next)
+    })
+  }
+
+  const clearSubjectGroup = (group) => {
+    setGenerationError('')
+    const groupIds = new Set(group.documents.map((d) => d.document_id))
+    setSelectedSubjects((prev) => prev.filter((id) => !groupIds.has(id)))
   }
 
   const toggleExpandedRow = (
@@ -1664,13 +1813,32 @@ export default function TestPage() {
           </div>
 
           <div className="mb-4">
-            <div className="d-flex align-items-center justify-content-between mb-3">
-              <h3 className="m-0" style={{ fontSize: 18, color: '#f8fafc' }}>
-                Select Uploaded Notes
-              </h3>
-              <span style={{ color: '#8a94a6' }}>
-                {selectedSubjects.length ? `${selectedSubjects.length} PDF${selectedSubjects.length === 1 ? '' : 's'} selected` : 'Select one or more PDFs'}
-              </span>
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+              <div>
+                <h3 className="m-0" style={{ fontSize: 18, color: '#f8fafc' }}>
+                  Select Subject &amp; Notes
+                </h3>
+                <div style={{ color: '#8a94a6', fontSize: 13 }}>
+                  Pick 1 PDF, multiple PDFs, or take a complete test across all notes combined for a subject.
+                </div>
+              </div>
+              <div className="d-flex align-items-center gap-2">
+                <span style={{ color: '#38bdf8', fontSize: 13, fontWeight: 600 }}>
+                  {selectedSubjects.length
+                    ? `${selectedSubjects.length} PDF${selectedSubjects.length === 1 ? '' : 's'} selected`
+                    : 'No PDF selected'}
+                </span>
+                {selectedSubjects.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline-secondary"
+                    onClick={() => setSelectedSubjects([])}
+                  >
+                    Clear all
+                  </Button>
+                )}
+              </div>
             </div>
 
             {documentsLoading ? (
@@ -1694,25 +1862,132 @@ export default function TestPage() {
                 No processed PDFs found. Upload your study notes first, then return here.
               </div>
             ) : (
-              <div className="d-flex flex-wrap gap-2">
-                {uploadedDocuments.map((document) => {
-                  const isActive = selectedSubjects.includes(document.document_id)
-                  const label =
-                    document.subject ||
-                    document.filename?.replace(/\.pdf$/i, '') ||
-                    'Uploaded Notes'
-
-                  return (
+              <div className="d-flex flex-column gap-3">
+                {/* Subject filter pills */}
+                {subjectGroups.length > 1 && (
+                  <div className="d-flex flex-wrap align-items-center gap-2">
                     <Button
-                      key={document.document_id}
                       type="button"
                       size="sm"
-                      className={`subject-chip ${isActive ? 'active' : ''}`}
-                      onClick={() => toggleSubject(document.document_id)}
+                      className={`subject-chip ${activeSubjectFilter === 'ALL' ? 'active' : ''}`}
+                      onClick={() => setSubjectFilter('ALL')}
                     >
-                      <i className="bi bi-file-earmark-pdf me-2" aria-hidden="true" />
-                      {label}
+                      All Subjects ({uploadedDocuments.length})
                     </Button>
+                    {subjectGroups.map((group) => (
+                      <Button
+                        key={group.key}
+                        type="button"
+                        size="sm"
+                        className={`subject-chip ${activeSubjectFilter === group.key ? 'active' : ''}`}
+                        onClick={() => setSubjectFilter(group.key)}
+                      >
+                        {group.name} ({group.documents.length})
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Subject groups with Complete Test + per-PDF toggles */}
+                {visibleSubjectGroups.map((group) => {
+                  const selectedInGroup = group.documents.filter((d) =>
+                    selectedSubjects.includes(d.document_id)
+                  ).length
+                  const isAllGroupSelected =
+                    group.documents.length > 0 &&
+                    selectedInGroup === group.documents.length
+
+                  return (
+                    <div
+                      key={group.key}
+                      className="panel-surface p-3"
+                      style={{ borderRadius: 16, border: '1px solid #262626' }}
+                    >
+                      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                        <div className="d-flex align-items-center gap-2 flex-wrap">
+                          <i className="bi bi-folder-fill" style={{ color: '#38bdf8' }} aria-hidden="true" />
+                          <span className="fw-semibold" style={{ color: '#f8fafc', fontSize: 15 }}>
+                            {group.name}
+                          </span>
+                          <Badge className="summary-badge rounded-pill px-2 py-1">
+                            {group.documents.length} PDF{group.documents.length === 1 ? '' : 's'}
+                          </Badge>
+                          {selectedInGroup > 0 && (
+                            <span style={{ color: '#7dd3fc', fontSize: 12.5 }}>
+                              {isAllGroupSelected && group.documents.length > 1
+                                ? 'All notes combined selected'
+                                : `${selectedInGroup} selected`}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="d-flex align-items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isAllGroupSelected ? 'info' : 'outline-info'}
+                            onClick={() => selectAllInSubjectGroup(group)}
+                            style={{ borderRadius: 999, fontWeight: 600 }}
+                          >
+                            <i
+                              className={`bi ${
+                                isAllGroupSelected ? 'bi-check2-all' : 'bi-layers-fill'
+                              } me-1`}
+                              aria-hidden="true"
+                            />
+                            {group.documents.length > 1
+                              ? isAllGroupSelected
+                                ? `All ${group.documents.length} PDFs Combined`
+                                : `Complete ${group.name} Test (All ${group.documents.length} PDFs)`
+                              : isAllGroupSelected
+                              ? 'Selected'
+                              : 'Select PDF'}
+                          </Button>
+                          {selectedInGroup > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline-secondary"
+                              onClick={() => clearSubjectGroup(group)}
+                              style={{ borderRadius: 999 }}
+                            >
+                              Clear
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="d-flex flex-wrap gap-2">
+                        {group.documents.map((document) => {
+                          const isActive = selectedSubjects.includes(document.document_id)
+                          const pdfLabel =
+                            document.filename ||
+                            document.subject ||
+                            'Uploaded Notes'
+
+                          return (
+                            <Button
+                              key={document.document_id}
+                              type="button"
+                              size="sm"
+                              className={`subject-chip ${isActive ? 'active' : ''}`}
+                              onClick={() => toggleSubject(document.document_id)}
+                              title={`${pdfLabel} (${group.name})`}
+                            >
+                              <i
+                                className={`bi ${
+                                  isActive
+                                    ? 'bi-check-square-fill'
+                                    : 'bi-file-earmark-pdf'
+                                } me-2`}
+                                aria-hidden="true"
+                              />
+                              {pdfLabel}
+                            </Button>
+                          )
+                        })}
+                      </div>
+                    </div>
                   )
                 })}
               </div>
@@ -1889,22 +2164,22 @@ export default function TestPage() {
                   color: '#8a94a6',
                 }}
               >
-                Subjects
+                Subjects &amp; Scope
               </div>
 
-              <div className="d-flex flex-wrap gap-2">
+              <div className="d-flex flex-wrap gap-2 mb-2">
                 {selectedSubjectNames.map(
                   (name) => (
                     <span
                       key={name}
-                      className="rounded-pill px-3 py-2 fw-normal"
+                      className="rounded-pill px-3 py-2 fw-semibold"
                       style={{
                         backgroundColor:
-                          '#121212',
+                          'rgba(56, 189, 248, 0.14)',
                         border:
-                          '1px solid #262626',
+                          '1px solid rgba(56, 189, 248, 0.35)',
                         color:
-                          '#e2e8f0',
+                          '#7dd3fc',
                         fontSize: 13,
                         lineHeight: 1,
                         display:
@@ -1917,6 +2192,33 @@ export default function TestPage() {
                 )}
               </div>
 
+              {completeSubjectScope && (
+                <div className="small fw-semibold mb-2" style={{ color: '#34d399' }}>
+                  <i className="bi bi-layers-fill me-1" aria-hidden="true" />
+                  Complete Subject Test (All {completeSubjectScope.count} PDFs combined)
+                </div>
+              )}
+
+              {selectedDocumentsList.length > 0 && (
+                <div className="d-flex flex-wrap gap-1 mt-1">
+                  {selectedDocumentsList.map((doc) => (
+                    <span
+                      key={doc.document_id}
+                      className="rounded-pill px-2 py-1"
+                      style={{
+                        backgroundColor: '#121212',
+                        border: '1px solid #262626',
+                        color: '#cbd5e1',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <i className="bi bi-file-earmark-pdf me-1" aria-hidden="true" />
+                      {doc.filename || doc.subject}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div
                 className="mt-3"
                 style={{
@@ -1925,8 +2227,8 @@ export default function TestPage() {
                 }}
               >
                 {selectedSubjects.length
-                  ? 'Questions will be generated only from the selected PDFs.'
-                  : 'Select one or more uploaded PDFs to generate questions from their notes.'}
+                  ? `Questions will be generated from ${selectedSubjects.length} selected PDF${selectedSubjects.length === 1 ? '' : 's'} (tracked under ${selectedSubjectNames.join(', ')}).`
+                  : 'Select 1 PDF, multiple PDFs, or a Complete Subject Test from your uploaded notes.'}
               </div>
             </Card>
 

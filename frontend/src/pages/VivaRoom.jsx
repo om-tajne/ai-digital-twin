@@ -278,14 +278,6 @@ const LOCAL_VIVA_STYLES = `
     color: #38bdf8;
     margin-bottom: 10px;
   }
-  .viva-room-root .vr-pulsing-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 8px #38bdf8;
-    animation: vivaDotPulse 2s infinite;
-  }
   .viva-room-root .vr-hint-panel {
     background: rgba(15, 23, 42, 0.85);
     border: 1px solid #1E293B;
@@ -485,10 +477,6 @@ const LOCAL_VIVA_STYLES = `
   }
   .viva-room-root .custom-guidelines-input::placeholder {
     color: #64748b !important;
-  }
-  @keyframes vivaDotPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.85); }
   }
   @keyframes vivaPulseRing {
     0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4), 0 14px 28px rgba(0, 0, 0, 0.34); }
@@ -1071,7 +1059,6 @@ export default function VivaRoom({
       <div className="hero-shell p-4 p-xl-5 d-flex flex-column flex-lg-row align-items-lg-center justify-content-between gap-3">
         <div>
           <div className="vr-header-badge">
-            <span className="vr-pulsing-dot" />
             <span>AI Oral Examiner · Viva Mode</span>
           </div>
           <h2 className="m-0 fw-semibold" style={{ fontSize: 32, color: '#ffffff' }}>

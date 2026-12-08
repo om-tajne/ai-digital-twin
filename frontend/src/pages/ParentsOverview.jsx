@@ -29,6 +29,11 @@ import {
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
 import { authFetch } from "../utils/authFetch";
+import {
+  getLocalSubjects,
+  mergeSubjectLists,
+  normalizeSubjectLabel,
+} from "../utils/subjectStore";
 
 const API_URL = FASTAPI_URL;
 
@@ -108,6 +113,7 @@ export default function ParentsOverview() {
   const [filterStatus, setFilterStatus] = useState("ALL");
   const [expandedSubjects, setExpandedSubjects] = useState({});
   const [activeTopicModal, setActiveTopicModal] = useState(null);
+  const [savedSubjects, setSavedSubjects] = useState([]);
 
   // Fetch the logged-in student's real aggregated progress directly via authenticated student APIs
   useEffect(() => {
@@ -123,11 +129,12 @@ export default function ParentsOverview() {
           historyRes,
           vivaStatsRes,
           testsRes,
+          subjectsRes,
         ] = await Promise.all([
           authFetch(`${API_URL}/api/v1/mastery/${encodeURIComponent(studentId)}`, {
             signal: controller.signal,
           }),
-          authFetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(studentId)}`, {
+          authFetch(`${API_URL}/api/v1/struggles/${encodeURIComponent(studentId)}?limit=25`, {
             signal: controller.signal,
           }),
           authFetch(`${API_URL}/api/v1/mastery-history/${encodeURIComponent(studentId)}`, {
@@ -139,16 +146,24 @@ export default function ParentsOverview() {
           authFetch(`${API_URL}/api/v1/tests/${encodeURIComponent(studentId)}`, {
             signal: controller.signal,
           }).catch(() => null),
+          authFetch(`${API_URL}/api/v1/subjects/${encodeURIComponent(studentId)}`, {
+            signal: controller.signal,
+          }).catch(() => null),
         ]);
 
-        const [masteryRaw, strugglesRaw, historyRaw, vivaStatsRaw, testsRaw] =
+        const [masteryRaw, strugglesRaw, historyRaw, vivaStatsRaw, testsRaw, subjectsRaw] =
           await Promise.all([
             masteryRes.json().catch(() => ({})),
             strugglesRes.json().catch(() => ({})),
             historyRes ? historyRes.json().catch(() => ({})) : Promise.resolve({}),
             vivaStatsRes ? vivaStatsRes.json().catch(() => ({})) : Promise.resolve({}),
             testsRes ? testsRes.json().catch(() => ({})) : Promise.resolve({}),
+            subjectsRes ? subjectsRes.json().catch(() => ({})) : Promise.resolve({}),
           ]);
+
+        if (!controller.signal.aborted) {
+          setSavedSubjects(Array.isArray(subjectsRaw?.subjects) ? subjectsRaw.subjects : []);
+        }
 
         if (!masteryRes.ok) {
           throw new Error(masteryRaw?.detail || `Mastery request failed (${masteryRes.status}).`);
@@ -180,20 +195,23 @@ export default function ParentsOverview() {
 
         const subjectMap = new Map();
         topics.forEach((item) => {
-          const group = subjectMap.get(item.subject) || {
-            name: item.subject,
-            subject: item.subject,
+          const subjectName = normalizeSubjectLabel(item.subject) || "General";
+          const subjectKey = subjectName.toLowerCase();
+          const group = subjectMap.get(subjectKey) || {
+            name: subjectName,
+            subject: subjectName,
             total: 0,
             topics: [],
           };
           group.total += item.score;
           group.topics.push({
             ...item,
+            subject: group.name,
             percentage: item.score,
             correct_answers: item.correct_answers ?? 0,
             total_questions: item.total_questions ?? 0,
           });
-          subjectMap.set(item.subject, group);
+          subjectMap.set(subjectKey, group);
         });
 
         const subjects = [...subjectMap.values()].map((group) => {
@@ -341,19 +359,26 @@ export default function ParentsOverview() {
     ai_insights,
   } = dashData;
 
-  // Subject filter options come from the data instead of being hard-coded.
+  // Subject filter options combine recorded mastery, saved subjects, and local subjects.
   const subjectOptions = useMemo(() => {
-    const set = new Set(topic_heatmap.map((t) => t.subject).filter(Boolean));
-    return ["ALL", ...Array.from(set)];
-  }, [topic_heatmap]);
+    const merged = mergeSubjectLists(
+      savedSubjects,
+      getLocalSubjects(studentId),
+      topic_heatmap.map((t) => t.subject)
+    );
+    return ["ALL", ...merged];
+  }, [savedSubjects, studentId, topic_heatmap]);
 
-  const activeFilterSubject = subjectOptions.includes(filterSubject) ? filterSubject : "ALL";
+  const activeFilterSubject =
+    subjectOptions.find(
+      (opt) => opt.toLowerCase() === String(filterSubject || "").toLowerCase()
+    ) || "ALL";
 
   const filteredHeatmap = topic_heatmap.filter((tile) => {
     const score = toPercent(tile.score);
     const matchesSubject =
       activeFilterSubject === "ALL" ||
-      String(tile.subject || "").toLowerCase() === activeFilterSubject.toLowerCase();
+      normalizeSubjectLabel(tile.subject).toLowerCase() === activeFilterSubject.toLowerCase();
     const matchesStatus = filterStatus === "ALL" || statusFromScore(score) === filterStatus;
     return matchesSubject && matchesStatus;
   });
@@ -672,13 +697,27 @@ export default function ParentsOverview() {
                 </span>
               </div>
 
-              {subject_progress.length === 0 && (
+              {subject_progress.filter(
+                (subj) =>
+                  activeFilterSubject === "ALL" ||
+                  normalizeSubjectLabel(subj.subject || subj.name).toLowerCase() ===
+                    activeFilterSubject.toLowerCase()
+              ).length === 0 && (
                 <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                  No subject progress recorded yet.
+                  {activeFilterSubject === "ALL"
+                    ? "No subject progress recorded yet."
+                    : `No progress recorded yet for ${activeFilterSubject}.`}
                 </p>
               )}
 
-              {subject_progress.map((subj) => {
+              {subject_progress
+                .filter(
+                  (subj) =>
+                    activeFilterSubject === "ALL" ||
+                    normalizeSubjectLabel(subj.subject || subj.name).toLowerCase() ===
+                      activeFilterSubject.toLowerCase()
+                )
+                .map((subj) => {
                 const isOpen = !!expandedSubjects[subj.name];
                 return (
                   <div key={subj.name} className="subject-accordion-item">
@@ -824,12 +863,28 @@ export default function ParentsOverview() {
                   <AlertTriangle size={20} style={{ color: "#FBBF24" }} /> Key Areas for
                   Improvement
                 </h3>
-                {struggles.length === 0 && (
+                {(activeFilterSubject === "ALL"
+                  ? struggles.slice(0, 5)
+                  : struggles.filter(
+                      (st) =>
+                        normalizeSubjectLabel(st.subject).toLowerCase() ===
+                        activeFilterSubject.toLowerCase()
+                    )
+                ).length === 0 && (
                   <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
-                    No weak areas detected.
+                    {activeFilterSubject === "ALL"
+                      ? "No weak areas detected."
+                      : `No weak areas detected for ${activeFilterSubject}.`}
                   </p>
                 )}
-                {struggles.map((st, stIndex) => (
+                {(activeFilterSubject === "ALL"
+                  ? struggles.slice(0, 5)
+                  : struggles.filter(
+                      (st) =>
+                        normalizeSubjectLabel(st.subject).toLowerCase() ===
+                        activeFilterSubject.toLowerCase()
+                    )
+                ).map((st, stIndex) => (
                   <div
                     key={`${st.subject}-${st.topic}-${stIndex}`}
                     className="struggle-row p-3 mb-2 rounded-3 bg-dark d-flex align-items-center justify-content-between"

@@ -1,280 +1,415 @@
-import { useCallback, useState, useEffect, useContext } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
+import SubjectSelector from "../components/SubjectSelector";
 import { FASTAPI_URL } from "../config";
 import { authFetch, pollPdfTaskStatus } from "../utils/authFetch";
+import {
+  fetchStudentSubjects,
+  mergeSubjectLists,
+  normalizeSubjectLabel,
+  resolveCanonicalSubjectName,
+  saveStudentSubject,
+} from "../utils/subjectStore";
 
+let uploadItemCounter = 0;
+function nextUploadItemId() {
+  uploadItemCounter += 1;
+  return `pdf-item-${uploadItemCounter}-${Date.now()}`;
+}
 
 const PDFUpload = () => {
   const { user } = useContext(AuthContext);
 
-  const [file, setFile] = useState(null);
+  const [selectedItems, setSelectedItems] = useState([]);
   const [subject, setSubject] = useState("");
+  const [subjects, setSubjects] = useState([]);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progressText, setProgressText] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [existingDocuments, setExistingDocuments] = useState([]);
-  const [duplicateDoc, setDuplicateDoc] = useState(null);
 
-  // ==========================================================
-  // FETCH EXISTING DOCUMENTS (TO DETECT DUPLICATES BY FILENAME)
-  // ==========================================================
+  const fileInputRef = useRef(null);
 
-  const fetchExistingDocuments = useCallback(async (studentId) => {
+  const getStudentId = useCallback(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem("user") || "{}");
+      return user?.student_id || user?.id || stored.student_id || stored.id || "";
+    } catch {
+      return user?.student_id || user?.id || "";
+    }
+  }, [user]);
+
+  const refreshDocumentsAndSubjects = useCallback(async (studentId) => {
     if (!studentId) return;
-
+    let docs = [];
     try {
       const response = await authFetch(`${FASTAPI_URL}/api/v1/documents/${studentId}`);
       if (response.ok) {
         const data = await response.json();
-        const docs = Array.isArray(data.documents) ? data.documents : [];
+        docs = Array.isArray(data.documents) ? data.documents : [];
         setExistingDocuments(docs);
       }
     } catch (err) {
       console.warn("Could not fetch existing documents:", err);
     }
+
+    const mergedSubjects = await fetchStudentSubjects(studentId, docs);
+    setSubjects(mergedSubjects);
   }, []);
 
   useEffect(() => {
-    const studentId =
-      user?.student_id ||
-      user?.id ||
-      JSON.parse(localStorage.getItem("user") || "{}").student_id;
-
+    const studentId = getStudentId();
     if (!studentId) return;
     let cancelled = false;
     (async () => {
+      let docs = [];
       try {
         const response = await authFetch(`${FASTAPI_URL}/api/v1/documents/${studentId}`);
         if (response.ok && !cancelled) {
           const data = await response.json();
-          const docs = Array.isArray(data.documents) ? data.documents : [];
+          docs = Array.isArray(data.documents) ? data.documents : [];
           setExistingDocuments(docs);
         }
       } catch (err) {
         console.warn("Could not fetch existing documents:", err);
       }
+      if (!cancelled) {
+        const mergedSubjects = await fetchStudentSubjects(studentId, docs);
+        if (!cancelled) {
+          setSubjects(mergedSubjects);
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [getStudentId]);
 
-  // ==========================================================
-  // CLEAR SELECTED FILE
-  // ==========================================================
-
-  const clearFile = () => {
-    setFile(null);
-    setDuplicateDoc(null);
-    setError("");
-    const input = document.getElementById("pdfInput");
-    if (input) input.value = "";
+  const handleAddSubject = async (rawName) => {
+    const studentId = getStudentId();
+    const { subject: canonical, subjects: nextSubjects } = await saveStudentSubject(
+      studentId,
+      rawName,
+      subjects
+    );
+    setSubjects(mergeSubjectLists(subjects, nextSubjects));
+    return canonical;
   };
 
-  // ==========================================================
-  // HANDLE FILE SELECTION & DUPLICATE DETECTION
-  // ==========================================================
+  const findDuplicateInLibrary = useCallback(
+    (fileName) => {
+      const target = String(fileName || "").trim().toLowerCase();
+      return (
+        existingDocuments.find(
+          (doc) => String(doc.filename || "").trim().toLowerCase() === target
+        ) || null
+      );
+    },
+    [existingDocuments]
+  );
 
-  const handleFile = (selectedFile) => {
+  const clearAllFiles = () => {
+    setSelectedItems([]);
+    setError("");
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const removeFileItem = (id) => {
+    setSelectedItems((prev) => prev.filter((item) => item.id !== id));
+    setError("");
+  };
+
+  const handleFiles = (fileList) => {
     setMessage("");
     setError("");
-    setDuplicateDoc(null);
 
-    if (!selectedFile) {
-      setFile(null);
-      return;
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+
+    const rejected = [];
+    const accepted = [];
+
+    for (const selectedFile of incoming) {
+      const isPdf =
+        selectedFile.type === "application/pdf" ||
+        selectedFile.name.toLowerCase().endsWith(".pdf");
+
+      if (!isPdf) {
+        rejected.push(selectedFile.name);
+        continue;
+      }
+
+      const duplicateDoc = findDuplicateInLibrary(selectedFile.name);
+      accepted.push({
+        id: nextUploadItemId(),
+        file: selectedFile,
+        status: duplicateDoc ? "duplicate" : "pending",
+        detail: duplicateDoc
+          ? `Already in Library under "${duplicateDoc.subject || "General"}"`
+          : "",
+        chunksCreated: 0,
+        duplicateDoc,
+      });
     }
 
-    if (
-      selectedFile.type !== "application/pdf" &&
-      !selectedFile.name.toLowerCase().endsWith(".pdf")
-    ) {
-      setError("Only PDF files are supported.");
-      setFile(null);
-      return;
+    if (rejected.length) {
+      setError(
+        `Only PDF files are supported. Skipped: ${rejected.join(", ")}`
+      );
     }
 
-    setFile(selectedFile);
+    if (accepted.length) {
+      setSelectedItems((prev) => {
+        const base = prev.filter((it) => it.status !== "completed");
+        const existingKeys = new Set(
+          base.map((it) => `${it.file.name.toLowerCase()}::${it.file.size}`)
+        );
+        const deduped = accepted.filter((it) => {
+          const key = `${it.file.name.toLowerCase()}::${it.file.size}`;
+          if (existingKeys.has(key)) return false;
+          existingKeys.add(key);
+          return true;
+        });
+        return [...base, ...deduped];
+      });
+    }
 
-    // Check if filename already exists in this student's library
-    const match = existingDocuments.find(
-      (doc) =>
-        (doc.filename || "").trim().toLowerCase() ===
-        selectedFile.name.trim().toLowerCase()
-    );
-
-    if (match) {
-      setDuplicateDoc(match);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   };
-
-  // ==========================================================
-  // HANDLE DROP
-  // ==========================================================
 
   const handleDrop = (e) => {
     e.preventDefault();
     setDragging(false);
-
-    const droppedFile = e.dataTransfer.files[0];
-    handleFile(droppedFile);
+    if (uploading) return;
+    handleFiles(e.dataTransfer?.files);
   };
 
-  // ==========================================================
-  // HANDLE UPLOAD
-  // ==========================================================
+  const uploadableItems = useMemo(
+    () =>
+      selectedItems.filter(
+        (item) =>
+          item.status === "pending" || item.status === "error"
+      ),
+    [selectedItems]
+  );
+
+  const duplicateItems = useMemo(
+    () => selectedItems.filter((item) => item.status === "duplicate"),
+    [selectedItems]
+  );
+
+  const updateItemState = (itemId, patch) => {
+    setSelectedItems((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, ...patch } : item))
+    );
+  };
 
   const handleUpload = async () => {
     setError("");
     setMessage("");
-    setProgressText("Uploading PDF to server...");
 
-    if (!subject.trim()) {
-      setError("Please enter the subject name.");
+    const cleanSubjectInput = normalizeSubjectLabel(subject);
+    if (!cleanSubjectInput) {
+      setError("Please select or enter a subject name.");
       return;
     }
 
-    if (!file) {
-      setError("Please select a PDF first.");
+    if (!uploadableItems.length) {
+      if (duplicateItems.length) {
+        setError(
+          "All selected PDFs are already in your Library. Remove duplicates or choose new PDFs."
+        );
+      } else {
+        setError("Please select at least one PDF file.");
+      }
       return;
     }
 
-    if (duplicateDoc) {
-      setError(
-        `This file "${file.name}" has already been uploaded for subject "${duplicateDoc.subject || 'General'}".`
-      );
+    const studentId = getStudentId();
+    if (!studentId) {
+      setError("Student ID not found. Please log in again.");
       return;
     }
 
     setUploading(true);
+    setProgressText(`Saving subject "${cleanSubjectInput}"...`);
 
-    try {
-      const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-      const studentId =
-        user?.student_id ||
-        user?.id ||
-        storedUser.student_id ||
-        storedUser.id;
+    const canonicalSubject =
+      (await handleAddSubject(cleanSubjectInput)) ||
+      resolveCanonicalSubjectName(cleanSubjectInput, subjects);
+    setSubject(canonicalSubject);
 
-      if (!studentId) {
-        throw new Error("Student ID not found. Please log in again.");
-      }
+    let successCount = 0;
+    const failedNames = [];
+    const totalCount = uploadableItems.length;
+    let finishedCount = 0;
 
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("subject", subject.trim());
-      formData.append("student_id", studentId);
+    setProgressText(
+      totalCount === 1
+        ? `Uploading "${uploadableItems[0].file.name}" for ${canonicalSubject}...`
+        : `Uploading & indexing ${totalCount} PDFs in parallel for ${canonicalSubject}...`
+    );
 
-      const response = await authFetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
-        method: "POST",
-        body: formData,
-      });
+    await Promise.all(
+      uploadableItems.map(async (item) => {
+        updateItemState(item.id, {
+          status: "uploading",
+          detail: "Uploading PDF...",
+        });
 
-      const data = await response.json();
+        try {
+          const formData = new FormData();
+          formData.append("file", item.file);
+          formData.append("subject", canonicalSubject);
+          formData.append("student_id", studentId);
 
-      if (!response.ok) {
-        if (response.status === 409) {
-          setDuplicateDoc({ filename: file.name, subject: subject.trim() });
-        }
-        throw new Error(data.detail || "PDF upload failed.");
-      }
+          const response = await authFetch(`${FASTAPI_URL}/api/v1/upload-pdf`, {
+            method: "POST",
+            body: formData,
+          });
 
-      if (data.status === "queued" && data.task_id) {
-        setProgressText(
-          `PDF "${data.filename}" queued for AI extraction & embedding...`
-        );
-        const finalStatus = await pollPdfTaskStatus(
-          `${FASTAPI_URL}/api/v1`,
-          data.task_id,
-          {
-            onStatus: (st) => {
-              if (st.status === "processing") {
-                setProgressText(
-                  `Processing "${data.filename}" — indexing knowledge chunks...`
-                );
-              }
-            },
+          const data = await response.json().catch(() => ({}));
+
+          if (!response.ok) {
+            if (response.status === 409) {
+              updateItemState(item.id, {
+                status: "duplicate",
+                duplicateDoc: { filename: item.file.name, subject: canonicalSubject },
+                detail: data.detail || "Already uploaded in your Library.",
+              });
+            } else {
+              updateItemState(item.id, {
+                status: "error",
+                detail: data.detail || "PDF upload failed.",
+              });
+            }
+            failedNames.push(item.file.name);
+            return;
           }
-        );
-        const chunkCount = finalStatus?.chunks_created ?? data.chunks_created ?? 0;
-        const chunkMsg = chunkCount
-          ? ` (${chunkCount} AI knowledge chunks indexed)`
-          : "";
-        setProgressText("");
-        setMessage(
-          `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
-        );
-      } else {
-        const chunkMsg = data.chunks_created
-          ? ` (${data.chunks_created} AI knowledge chunks indexed)`
-          : "";
-        setProgressText("");
-        setMessage(
-          `PDF "${data.filename}" processed and saved successfully!${chunkMsg}`
-        );
-      }
 
-      // Refresh existing documents
-      fetchExistingDocuments(studentId);
+          if (data.status === "queued" && data.task_id) {
+            updateItemState(item.id, {
+              status: "processing",
+              detail: "Processing PDF...",
+            });
 
-      // Reset form
-      clearFile();
-      setSubject("");
-    } catch (err) {
-      setError(err.message || "Something went wrong while uploading.");
-    } finally {
-      setProgressText("");
-      setUploading(false);
+            const finalStatus = await pollPdfTaskStatus(
+              `${FASTAPI_URL}/api/v1`,
+              data.task_id,
+              {
+                onStatus: (st) => {
+                  if (st.status === "processing") {
+                    updateItemState(item.id, {
+                      status: "processing",
+                      detail: "Processing study notes...",
+                    });
+                  }
+                },
+              }
+            );
+
+            const chunkCount = finalStatus?.chunks_created ?? data.chunks_created ?? 0;
+            successCount += 1;
+            updateItemState(item.id, {
+              status: "completed",
+              chunksCreated: chunkCount,
+              detail: "Ready · Processed and saved",
+            });
+          } else {
+            const chunkCount = data.chunks_created ?? 0;
+            successCount += 1;
+            updateItemState(item.id, {
+              status: "completed",
+              chunksCreated: chunkCount,
+              detail: "Ready · Processed and saved",
+            });
+          }
+        } catch (err) {
+          updateItemState(item.id, {
+            status: "error",
+            detail: err.message || "Something went wrong while uploading.",
+          });
+          failedNames.push(item.file.name);
+        } finally {
+          finishedCount += 1;
+          if (totalCount > 1 && finishedCount < totalCount) {
+            setProgressText(
+              `Ready ${finishedCount}/${totalCount} PDFs for ${canonicalSubject} (remaining files processing in parallel)...`
+            );
+          }
+        }
+      })
+    );
+
+    await refreshDocumentsAndSubjects(studentId);
+    setProgressText("");
+    setUploading(false);
+
+    if (successCount > 0) {
+      setMessage(
+        `${successCount} PDF${successCount === 1 ? "" : "s"} uploaded under "${canonicalSubject}"!`
+      );
+    }
+
+    if (failedNames.length > 0) {
+      setError(
+        `Some files could not be uploaded: ${failedNames.join(", ")}. Review the list above.`
+      );
     }
   };
 
-  // ==========================================================
-  // UI RENDER
-  // ==========================================================
+  const completedCount = selectedItems.filter(
+    (item) => item.status === "completed"
+  ).length;
 
   return (
     <div className="container py-5">
       <div className="row justify-content-center">
-        <div className="col-md-8 col-lg-6">
+        <div className="col-md-9 col-lg-7">
           <div className="card shadow-sm border-0">
             <div className="card-body p-4">
               <h2 className="text-center mb-2">Upload Study Notes</h2>
               <p className="text-center text-muted mb-4">
-                Enter the subject name and upload your study material.
+                Choose a subject (or add a new one) and upload one or multiple PDFs at once.
               </p>
 
-              {/* SUBJECT INPUT */}
+              {/* SUBJECT DROPDOWN + ADD NEW */}
               <div className="mb-4">
                 <label htmlFor="subjectInput" className="form-label fw-semibold">
                   Subject Name
                 </label>
-                <input
-                  id="subjectInput"
-                  type="text"
-                  className="form-control"
-                  placeholder="e.g. Operating Systems"
+                <SubjectSelector
+                  inputId="subjectInput"
                   value={subject}
-                  onChange={(e) => {
-                    setSubject(e.target.value);
+                  onChange={(val) => {
+                    setSubject(val);
                     setError("");
                     setMessage("");
                   }}
+                  subjects={subjects}
+                  onAddSubject={handleAddSubject}
                   disabled={uploading}
+                  variant="light"
+                  placeholder="Select from dropdown or type a new subject (e.g. Operating Systems)"
                 />
                 <small className="text-muted">
-                  Enter the subject related to these notes.
+                  Pick an existing subject from the dropdown or type a new name to save it for next time.
                 </small>
               </div>
 
-              {/* PDF DROP AREA */}
+              {/* MULTI-PDF DROP AREA */}
               <div
                 className="border rounded p-5 text-center"
                 onDragOver={(e) => {
                   e.preventDefault();
-                  setDragging(true);
+                  if (!uploading) setDragging(true);
                 }}
                 onDragLeave={() => setDragging(false)}
                 onDrop={handleDrop}
@@ -288,109 +423,167 @@ const PDFUpload = () => {
                 }}
                 onClick={() => {
                   if (!uploading) {
-                    document.getElementById("pdfInput").click();
+                    fileInputRef.current?.click();
                   }
                 }}
               >
                 <input
+                  ref={fileInputRef}
                   id="pdfInput"
                   type="file"
                   accept=".pdf,application/pdf"
+                  multiple
                   hidden
-                  onChange={(e) => handleFile(e.target.files[0])}
+                  onChange={(e) => handleFiles(e.target.files)}
                   disabled={uploading}
                 />
                 <div className="mb-2" style={{ fontSize: "2rem" }}>
                   📄
                 </div>
                 <h5 className="fw-semibold text-dark">
-                  {dragging ? "Drop your PDF here" : "Drag & Drop your PDF here"}
+                  {dragging
+                    ? "Drop your PDFs here"
+                    : "Drag & Drop one or more PDFs here"}
                 </h5>
-                <p className="text-muted small mb-0">or click to browse</p>
+                <p className="text-muted small mb-0">
+                  or click to browse multiple files for this subject
+                </p>
               </div>
 
-              {/* CASE 1: REGULAR SELECTED FILE (NOT DUPLICATE) */}
-              {file && !duplicateDoc && (
-                <div
-                  className="mt-3 p-3 rounded"
-                  style={{
-                    backgroundColor: "#E0F2FE",
-                    border: "1px solid #BAE6FD",
-                    color: "#0369A1",
-                  }}
-                >
-                  <div className="d-flex justify-content-between align-items-start">
-                    <div>
-                      <strong>Selected file:</strong> {file.name}
-                      <div className="small mt-1">
-                        Size: {(file.size / 1024).toFixed(2)} KB
-                      </div>
-                      <div className="small">
-                        Subject: <strong>{subject || "Not entered"}</strong>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-close btn-sm"
-                      aria-label="Remove file"
-                      onClick={clearFile}
-                      disabled={uploading}
-                    ></button>
-                  </div>
-                </div>
-              )}
-
-              {/* CASE 2: DUPLICATE FILE DETECTED */}
-              {file && duplicateDoc && (
-                <div
-                  className="mt-3 p-3 rounded"
-                  style={{
-                    backgroundColor: "#FFFBEB",
-                    border: "1px solid #FCD34D",
-                    borderLeft: "4px solid #F59E0B",
-                    color: "#92400E",
-                  }}
-                >
-                  <div className="d-flex align-items-start gap-2">
-                    <span className="fs-5" style={{ color: "#D97706", lineHeight: 1 }}>
-                      ⚠️
+              {/* SELECTED PDF LIST */}
+              {selectedItems.length > 0 && (
+                <div className="mt-3">
+                  <div className="d-flex justify-content-between align-items-center mb-2">
+                    <span className="small fw-semibold text-dark">
+                      Selected PDFs ({selectedItems.length})
+                      {subject.trim() ? (
+                        <span className="text-muted fw-normal">
+                          {" "}
+                          · Subject: <strong>{subject.trim()}</strong>
+                        </span>
+                      ) : null}
                     </span>
-                    <div className="flex-grow-1">
-                      <div className="fw-bold" style={{ color: "#92400E" }}>
-                        PDF Already Uploaded
-                      </div>
-                      <div className="small mt-1" style={{ color: "#78350F" }}>
-                        <strong>{file.name}</strong> ({(file.size / 1024).toFixed(2)} KB) is already in your Library
-                        {duplicateDoc.subject ? (
-                          <> under subject <strong>"{duplicateDoc.subject}"</strong></>
-                        ) : ""}.
-                      </div>
-                      <div className="mt-2 d-flex gap-2">
-                        <Link
-                          to="/library"
-                          className="btn btn-sm fw-semibold"
-                          style={{
-                            backgroundColor: "#D97706",
-                            color: "#FFFFFF",
-                            border: "none",
-                          }}
-                        >
-                          Open in Library
-                        </Link>
+                    {!uploading && (
+                      <div className="d-flex gap-2">
                         <button
                           type="button"
-                          className="btn btn-sm fw-semibold"
-                          style={{
-                            backgroundColor: "transparent",
-                            border: "1px solid #D97706",
-                            color: "#D97706",
-                          }}
-                          onClick={clearFile}
+                          className="btn btn-link btn-sm p-0 text-decoration-none"
+                          onClick={() => fileInputRef.current?.click()}
                         >
-                          Choose Another File
+                          + Add more PDFs
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-link btn-sm p-0 text-danger text-decoration-none"
+                          onClick={clearAllFiles}
+                        >
+                          Clear all
                         </button>
                       </div>
-                    </div>
+                    )}
+                  </div>
+
+                  <div className="d-flex flex-column gap-2">
+                    {selectedItems.map((item) => {
+                      const isDup = item.status === "duplicate";
+                      const isDone = item.status === "completed";
+                      const isErr = item.status === "error";
+                      const isBusy =
+                        item.status === "uploading" ||
+                        item.status === "processing";
+
+                      const cardBg = isDup
+                        ? "#FFFBEB"
+                        : isDone
+                        ? "#F0FDF4"
+                        : isErr
+                        ? "#FEF2F2"
+                        : "#E0F2FE";
+                      const cardBorder = isDup
+                        ? "#FCD34D"
+                        : isDone
+                        ? "#BBF7D0"
+                        : isErr
+                        ? "#FECACA"
+                        : "#BAE6FD";
+                      const textColor = isDup
+                        ? "#92400E"
+                        : isDone
+                        ? "#166534"
+                        : isErr
+                        ? "#991B1B"
+                        : "#0369A1";
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 rounded d-flex justify-content-between align-items-start gap-2"
+                          style={{
+                            backgroundColor: cardBg,
+                            border: `1px solid ${cardBorder}`,
+                            color: textColor,
+                          }}
+                        >
+                          <div className="flex-grow-1" style={{ minWidth: 0 }}>
+                            <div className="d-flex align-items-center gap-2 flex-wrap">
+                              <strong className="text-truncate" title={item.file.name}>
+                                {item.file.name}
+                              </strong>
+                              <span className="small opacity-75">
+                                ({(item.file.size / 1024).toFixed(1)} KB)
+                              </span>
+                              {isDup && (
+                                <span className="badge bg-warning text-dark">
+                                  Already Uploaded
+                                </span>
+                              )}
+                              {isDone && (
+                                <span className="badge bg-success">Saved</span>
+                              )}
+                              {isBusy && (
+                                <span className="badge bg-primary">
+                                  {item.status === "uploading"
+                                    ? "Uploading..."
+                                    : "Processing..."}
+                                </span>
+                              )}
+                              {isErr && (
+                                <span className="badge bg-danger">Failed</span>
+                              )}
+                            </div>
+
+                            {item.detail && (
+                              <div className="small mt-1">{item.detail}</div>
+                            )}
+
+                            {isDup && (
+                              <div className="mt-2 d-flex gap-2">
+                                <Link
+                                  to="/library"
+                                  className="btn btn-sm fw-semibold"
+                                  style={{
+                                    backgroundColor: "#D97706",
+                                    color: "#FFFFFF",
+                                    border: "none",
+                                  }}
+                                >
+                                  Open in Library
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+
+                          {!uploading && (
+                            <button
+                              type="button"
+                              className="btn-close btn-sm flex-shrink-0"
+                              aria-label={`Remove ${item.file.name}`}
+                              onClick={() => removeFileItem(item.id)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -411,7 +604,7 @@ const PDFUpload = () => {
                     aria-hidden="true"
                   ></div>
                   <div>
-                    <div className="fw-semibold">Processing PDF...</div>
+                    <div className="fw-semibold">Processing PDFs...</div>
                     <small className="text-muted">
                       {progressText ||
                         "Extracting text, chunking content, and indexing AI knowledge embeddings."}
@@ -421,10 +614,8 @@ const PDFUpload = () => {
               )}
 
               {/* GENERAL ERROR BANNER */}
-              {error && !duplicateDoc && (
-                <div className="alert alert-danger mt-3 mb-0">
-                  {error}
-                </div>
+              {error && (
+                <div className="alert alert-danger mt-3 mb-0">{error}</div>
               )}
 
               {/* SUCCESS BANNER */}
@@ -441,38 +632,53 @@ const PDFUpload = () => {
                     <span className="fs-5 me-2">✅</span>
                     <div>{message}</div>
                   </div>
-                  <div className="d-flex gap-2 mt-1">
+                  <div className="d-flex flex-wrap gap-2 mt-1">
                     <Link to="/library" className="btn btn-sm btn-success fw-semibold">
                       View in Library
                     </Link>
+                    {subject.trim() && (
+                      <Link
+                        to={`/test?subject=${encodeURIComponent(subject.trim())}`}
+                        className="btn btn-sm btn-primary fw-semibold"
+                      >
+                        Practice {subject.trim()}
+                      </Link>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm btn-outline-success"
                       onClick={() => {
                         setMessage("");
-                        clearFile();
-                        setSubject("");
+                        clearAllFiles();
                       }}
                     >
-                      Upload Another
+                      Upload More
                     </button>
                   </div>
                 </div>
               )}
 
               {/* ACTION BUTTON */}
-              {duplicateDoc ? (
+              {selectedItems.length > 0 &&
+              uploadableItems.length === 0 &&
+              completedCount === 0 &&
+              duplicateItems.length > 0 ? (
                 <Link
                   to="/library"
                   className="btn btn-primary w-100 mt-3 py-2 fw-semibold d-inline-flex justify-content-center align-items-center gap-2"
                 >
-                  View "{file?.name}" in Library
+                  View Existing Notes in Library
                 </Link>
               ) : (
                 <button
+                  type="button"
                   className="btn btn-primary w-100 mt-3 py-2 fw-semibold"
                   onClick={handleUpload}
-                  disabled={!file || !subject.trim() || uploading}
+                  disabled={
+                    uploadableItems.length === 0 ||
+                    !subject.trim() ||
+                    uploading
+                  }
                 >
                   {uploading ? (
                     <>
@@ -481,8 +687,10 @@ const PDFUpload = () => {
                         role="status"
                         aria-hidden="true"
                       ></span>
-                      Processing PDF...
+                      Uploading &amp; Processing PDFs...
                     </>
+                  ) : uploadableItems.length > 1 ? (
+                    `Upload ${uploadableItems.length} PDFs`
                   ) : (
                     "Upload PDF"
                   )}

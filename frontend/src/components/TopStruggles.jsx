@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import { FASTAPI_URL } from "../config";
@@ -7,6 +7,11 @@ import {
   prefetchTargetedPractice,
   warmTopicsInBackend,
 } from "../utils/practicePrefetch";
+import {
+  fetchStudentSubjects,
+  mergeSubjectLists,
+  normalizeSubjectLabel,
+} from "../utils/subjectStore";
 
 const API_URL = FASTAPI_URL;
 
@@ -16,12 +21,18 @@ export default function TopStruggles({ studentId: propStudentId }) {
 
   const studentId = propStudentId || user?.student_id || user?.id;
   const [struggles, setStruggles] = useState([]);
+  const [savedSubjects, setSavedSubjects] = useState([]);
+  const [subjectFilter, setSubjectFilter] = useState("ALL");
   const [loading, setLoading] = useState(Boolean(studentId));
   const [error, setError] = useState("");
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
 
-  const loadStrugglesData = useCallback(async (id) => {
-    const response = await authFetch(`${API_URL}/api/v1/struggles/${id}`);
+  const loadStrugglesData = useCallback(async (id, subj = "ALL") => {
+    const query =
+      subj && subj !== "ALL"
+        ? `?subject=${encodeURIComponent(subj)}&limit=10`
+        : "";
+    const response = await authFetch(`${API_URL}/api/v1/struggles/${id}${query}`);
     if (!response.ok) {
       throw new Error(`Struggle API failed: ${response.status}`);
     }
@@ -37,10 +48,30 @@ export default function TopStruggles({ studentId: propStudentId }) {
       : Array.isArray(data?.results)
       ? data.results
       : [];
-    return records.slice(0, 5);
+    return subj && subj !== "ALL" ? records.slice(0, 10) : records.slice(0, 5);
   }, []);
 
-  const fetchTopStruggles = async () => {
+  const availableSubjects = useMemo(
+    () =>
+      mergeSubjectLists(
+        savedSubjects,
+        struggles.map((item) => item?.subject)
+      ),
+    [savedSubjects, struggles]
+  );
+
+  useEffect(() => {
+    if (!studentId) return undefined;
+    let cancelled = false;
+    fetchStudentSubjects(studentId).then((list) => {
+      if (!cancelled) setSavedSubjects(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId]);
+
+  const fetchTopStruggles = async (overrideSubject = subjectFilter) => {
     if (!studentId) {
       setLoading(false);
       return;
@@ -50,7 +81,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
     setError("");
 
     try {
-      const records = await loadStrugglesData(studentId);
+      const records = await loadStrugglesData(studentId, overrideSubject);
       setStruggles(records);
       if (records.length) {
         warmTopicsInBackend(studentId, records);
@@ -77,7 +108,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
     let cancelled = false;
     (async () => {
       try {
-        const records = await loadStrugglesData(studentId);
+        const records = await loadStrugglesData(studentId, subjectFilter);
         if (!cancelled) {
           setStruggles(records);
           setError("");
@@ -106,7 +137,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
     return () => {
       cancelled = true;
     };
-  }, [studentId, loadStrugglesData]);
+  }, [studentId, subjectFilter, loadStrugglesData]);
 
   const handlePrefetchTopic = (item) => {
     if (!studentId || !item?.topic) return;
@@ -126,7 +157,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
 
   const getUrgencyConfig = (score) => {
     const val = Number(score) || 0;
-    if (val >= 1.5) {
+    if (val >= 1.2) {
       return {
         label: "Critical Priority",
         color: "#f87171",
@@ -135,7 +166,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
         progressColor: "#ef4444",
       };
     }
-    if (val >= 1.0) {
+    if (val >= 0.75) {
       return {
         label: "High Priority",
         color: "#fbbf24",
@@ -144,12 +175,21 @@ export default function TopStruggles({ studentId: propStudentId }) {
         progressColor: "#f59e0b",
       };
     }
+    if (val >= 0.45) {
+      return {
+        label: "Moderate Priority",
+        color: "#38bdf8",
+        bg: "rgba(56, 189, 248, 0.15)",
+        border: "rgba(56, 189, 248, 0.35)",
+        progressColor: "#38bdf8",
+      };
+    }
     return {
-      label: "Moderate Priority",
-      color: "#38bdf8",
-      bg: "rgba(56, 189, 248, 0.15)",
-      border: "rgba(56, 189, 248, 0.35)",
-      progressColor: "#38bdf8",
+      label: "Low Priority",
+      color: "#94a3b8",
+      bg: "rgba(148, 163, 184, 0.14)",
+      border: "rgba(148, 163, 184, 0.3)",
+      progressColor: "#64748b",
     };
   };
 
@@ -158,7 +198,6 @@ export default function TopStruggles({ studentId: propStudentId }) {
       <div className="top-struggles-header">
         <div className="header-titles">
           <div className="header-badge">
-            <span className="pulsing-dot" />
             <span>AI Struggle Predictor</span>
           </div>
           <h3 className="section-title">Top Struggles & Weak Spots</h3>
@@ -181,7 +220,7 @@ export default function TopStruggles({ studentId: propStudentId }) {
           <button
             type="button"
             className="action-btn-primary"
-            onClick={() => fetchTopStruggles(true)}
+            onClick={() => fetchTopStruggles(subjectFilter)}
             disabled={loading}
             title="Refresh struggle calculations"
           >
@@ -190,6 +229,40 @@ export default function TopStruggles({ studentId: propStudentId }) {
           </button>
         </div>
       </div>
+
+      {availableSubjects.length > 0 && (
+        <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
+          <span className="small text-secondary me-1">Subject:</span>
+          <button
+            type="button"
+            className={`ts-subj-pill ${subjectFilter === "ALL" ? "active" : ""}`}
+            onClick={() => {
+              setLoading(true);
+              setSubjectFilter("ALL");
+            }}
+          >
+            All Subjects
+          </button>
+          {availableSubjects.map((subj) => {
+            const isActive =
+              normalizeSubjectLabel(subjectFilter).toLowerCase() ===
+              normalizeSubjectLabel(subj).toLowerCase();
+            return (
+              <button
+                key={subj}
+                type="button"
+                className={`ts-subj-pill ${isActive ? "active" : ""}`}
+                onClick={() => {
+                  setLoading(true);
+                  setSubjectFilter(subj);
+                }}
+              >
+                {subj}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {showFormulaInfo && (
         <div className="formula-info-panel">
@@ -228,16 +301,22 @@ export default function TopStruggles({ studentId: propStudentId }) {
         <div className="struggles-error">
           <i className="bi bi-exclamation-triangle-fill text-danger me-2" />
           <span>{error}</span>
-          <button type="button" className="btn btn-sm btn-outline-danger ms-3" onClick={() => fetchTopStruggles(true)}>
+          <button type="button" className="btn btn-sm btn-outline-danger ms-3" onClick={() => fetchTopStruggles(subjectFilter)}>
             Try Again
           </button>
         </div>
       ) : struggles.length === 0 ? (
         <div className="struggles-empty">
           <i className="bi bi-check2-circle text-success" style={{ fontSize: 32 }} />
-          <h5 className="mt-2 text-light">No critical struggles detected!</h5>
+          <h5 className="mt-2 text-light">
+            {subjectFilter !== "ALL"
+              ? `No struggles tracked for "${subjectFilter}" yet`
+              : "No critical struggles detected!"}
+          </h5>
           <p className="text-secondary mb-0">
-            You are staying on top of your revisions. Complete more practice quizzes to calibrate your mastery profile.
+            {subjectFilter !== "ALL"
+              ? `Take a Quiz or Viva on ${subjectFilter} to start tracking topic mastery and struggles.`
+              : "You are staying on top of your revisions. Complete more practice quizzes to calibrate your mastery profile."}
           </p>
         </div>
       ) : (
@@ -360,20 +439,6 @@ export default function TopStruggles({ studentId: propStudentId }) {
           margin-bottom: 8px;
         }
 
-        .pulsing-dot {
-          width: 8px;
-          height: 8px;
-          border-radius: 50%;
-          background: #38bdf8;
-          box-shadow: 0 0 8px #38bdf8;
-          animation: pulse 2s infinite;
-        }
-
-        @keyframes pulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.4; transform: scale(0.85); }
-        }
-
         .section-title {
           font-size: 22px;
           font-weight: 700;
@@ -416,6 +481,29 @@ export default function TopStruggles({ studentId: propStudentId }) {
         .action-btn-secondary:hover {
           background: #334155;
           color: #ffffff;
+        }
+
+        .ts-subj-pill {
+          background: #131E32;
+          border: 1px solid #334155;
+          color: #94a3b8;
+          font-size: 12px;
+          font-weight: 600;
+          padding: 4px 12px;
+          border-radius: 999px;
+          cursor: pointer;
+          transition: all 0.15s ease;
+        }
+
+        .ts-subj-pill:hover {
+          color: #f8fafc;
+          border-color: #64748b;
+        }
+
+        .ts-subj-pill.active {
+          background: rgba(56, 189, 248, 0.16);
+          border-color: #38bdf8;
+          color: #7dd3fc;
         }
 
         .action-btn-primary {
