@@ -1,7 +1,7 @@
 import os
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,7 +14,11 @@ from fastapi.testclient import TestClient
 from app.api.routes import router as api_router
 from app.services.auth_service import get_current_student
 from app.services.rag_service import retrieve_subject_chunks_fast
-from app.services.revision_service import record_topic_review
+from app.services.revision_service import (
+    balance_workload,
+    record_topic_review,
+    update_revision_settings,
+)
 from app.services.struggle_service import get_top_struggles
 from database.models import (
     Document,
@@ -25,6 +29,7 @@ from database.models import (
     Student,
     StudentMastery,
     StudentMasteryHistory,
+    StudentRevisionSettings,
     StudentSubject,
     SyllabusWeight,
     Test,
@@ -197,6 +202,7 @@ class _FakeDB:
             MasterySnapshot: [],
             RevisionSchedule: [],
             RevisionHistory: [],
+            StudentRevisionSettings: [],
             Test: [],
             TestQuestion: [],
             SyllabusWeight: [],
@@ -1161,3 +1167,175 @@ def test_mastering_topic_auto_completes_study_planner_tasks():
     assert still_hard_tomorrow.next_review_date == today
     assert still_hard_tomorrow.last_reviewed_at is None
     assert still_hard_tomorrow.repetition_number == 1
+
+
+def test_fallback_questions_strip_pdf_bullets_and_box_glyphs():
+    from app.services.question_pool_service import synthesize_questions_from_context
+
+    raw_context = (
+        "[SOURCE DOCUMENT: os.pdf, Page 5]\n"
+        "• Prevents starvation by gradually moving low□priority processes into priority queues.\n"
+        "□ Job Queue consists of all processes entered into the operating system.\n"
+        "\uf0b7 Ready Queue holds processes residing in main memory waiting for CPU execution.\n"
+    )
+
+    items = synthesize_questions_from_context(
+        topic="Custom CPU Scheduling Queues",
+        subject="Operating Systems",
+        context=raw_context,
+        num_questions=3,
+    )
+    assert len(items) == 3
+    joined = " ".join(
+        q["question_text"] + " " + " ".join(q["options"]) + " " + q.get("explanation", "")
+        for q in items
+    )
+    for bad in ("•", "□", "\uf0b7"):
+        assert bad not in joined
+    assert "low-priority" in joined or "Priority" in joined or "Ready Queue" in joined
+
+
+def test_balance_workload_pulls_overflow_back_when_daily_limit_increases():
+    student_uuid = uuid.uuid4()
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+
+    settings = StudentRevisionSettings(student_id=student_uuid, max_daily_minutes=60)
+    t1 = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Process Scheduling Queues",
+        struggle_score=0.88,
+        priority="HIGH",
+        estimated_minutes=22,
+        repetition_number=0,
+        interval_days=1,
+        easiness_factor=2.5,
+        last_reviewed_at=None,
+        next_review_date=today,
+        status="PENDING",
+    )
+    t2 = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Common System Components",
+        struggle_score=0.85,
+        priority="HIGH",
+        estimated_minutes=21,
+        repetition_number=0,
+        interval_days=1,
+        easiness_factor=2.5,
+        last_reviewed_at=None,
+        next_review_date=today,
+        status="PENDING",
+    )
+    t3 = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Operating System Definitions",
+        struggle_score=0.81,
+        priority="HIGH",
+        estimated_minutes=21,
+        repetition_number=0,
+        interval_days=1,
+        easiness_factor=2.5,
+        last_reviewed_at=None,
+        next_review_date=today,
+        status="PENDING",
+    )
+
+    db = _FakeDB(
+        tables={
+            StudentRevisionSettings: [settings],
+            RevisionSchedule: [t1, t2, t3],
+        }
+    )
+
+    balance_workload(db, str(student_uuid))
+    assert t1.next_review_date == today
+    assert t2.next_review_date == today
+    assert t3.next_review_date == tomorrow
+
+    update_revision_settings(db, str(student_uuid), 90)
+    assert settings.max_daily_minutes == 90
+    assert t1.next_review_date == today
+    assert t2.next_review_date == today
+    assert t3.next_review_date == today
+
+
+def test_balance_workload_keeps_future_sm2_due_and_counts_completed_today():
+    student_uuid = uuid.uuid4()
+    today = date.today()
+    tomorrow = today + timedelta(days=1)
+    later = today + timedelta(days=3)
+    now_utc = datetime.now(timezone.utc)
+
+    settings = StudentRevisionSettings(student_id=student_uuid, max_daily_minutes=60)
+    completed_today = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Already Revised Topic",
+        struggle_score=0.70,
+        priority="MEDIUM",
+        estimated_minutes=45,
+        repetition_number=1,
+        interval_days=1,
+        easiness_factor=2.5,
+        last_reviewed_at=now_utc,
+        next_review_date=tomorrow,
+        status="COMPLETED",
+    )
+    overflow_pending = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Overflow Topic",
+        struggle_score=0.82,
+        priority="HIGH",
+        estimated_minutes=21,
+        repetition_number=0,
+        interval_days=1,
+        easiness_factor=2.5,
+        last_reviewed_at=None,
+        next_review_date=tomorrow,
+        status="PENDING",
+    )
+    future_sm2_pending = RevisionSchedule(
+        id=uuid.uuid4(),
+        student_id=student_uuid,
+        subject="operating system",
+        topic="Future Spaced Topic",
+        struggle_score=0.60,
+        priority="MEDIUM",
+        estimated_minutes=15,
+        repetition_number=2,
+        interval_days=3,
+        easiness_factor=2.5,
+        last_reviewed_at=now_utc,
+        next_review_date=later,
+        status="PENDING",
+    )
+
+    db = _FakeDB(
+        tables={
+            StudentRevisionSettings: [settings],
+            RevisionSchedule: [completed_today, overflow_pending, future_sm2_pending],
+        }
+    )
+
+    # 45m completed today leaves only 15m under a 60m limit, so 21m stays on tomorrow.
+    balance_workload(db, str(student_uuid))
+    assert completed_today.next_review_date == tomorrow
+    assert overflow_pending.next_review_date == tomorrow
+    assert future_sm2_pending.next_review_date == later
+
+    # Increasing to 90m (45 + 21 <= 90) pulls the overflow task back to today
+    # without pulling the COMPLETED review or the +3d SM-2 future review.
+    update_revision_settings(db, str(student_uuid), 90)
+    assert completed_today.next_review_date == tomorrow
+    assert overflow_pending.next_review_date == today
+    assert future_sm2_pending.next_review_date == later

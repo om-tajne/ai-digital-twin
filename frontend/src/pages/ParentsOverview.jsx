@@ -231,12 +231,14 @@ export default function ParentsOverview() {
         const rawStruggles = Array.isArray(strugglesRaw)
           ? strugglesRaw
           : strugglesRaw.top_struggles || strugglesRaw.struggles || [];
-        const normalizedStruggles = (Array.isArray(rawStruggles) ? rawStruggles : []).map((item) => ({
-          ...item,
-          topic: item.topic || "Topic",
-          subject: item.subject || "General",
-          mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? 0,
-        }));
+        const normalizedStruggles = (Array.isArray(rawStruggles) ? rawStruggles : [])
+          .map((item) => ({
+            ...item,
+            topic: item.topic || "Topic",
+            subject: item.subject || "General",
+            mastery_score: item.mastery_score ?? item.mastery ?? item.score ?? 0,
+          }))
+          .filter((item) => toPercent(item.mastery_score) < 70);
 
         // Build chronological growth timeline from MasterySnapshot records
         const snapshotRows = Array.isArray(historyRaw?.history) ? historyRaw.history : [];
@@ -382,6 +384,15 @@ export default function ParentsOverview() {
     const matchesStatus = filterStatus === "ALL" || statusFromScore(score) === filterStatus;
     return matchesSubject && matchesStatus;
   });
+
+  const improvementStruggles = struggles
+    .filter((st) => toPercent(st.mastery_score) < 70)
+    .filter(
+      (st) =>
+        activeFilterSubject === "ALL" ||
+        normalizeSubjectLabel(st.subject).toLowerCase() === activeFilterSubject.toLowerCase()
+    )
+    .slice(0, 5);
 
   const mastery = clamp(overall_stats?.overall_mastery);
 
@@ -863,45 +874,35 @@ export default function ParentsOverview() {
                   <AlertTriangle size={20} style={{ color: "#FBBF24" }} /> Key Areas for
                   Improvement
                 </h3>
-                {(activeFilterSubject === "ALL"
-                  ? struggles.slice(0, 5)
-                  : struggles.filter(
-                      (st) =>
-                        normalizeSubjectLabel(st.subject).toLowerCase() ===
-                        activeFilterSubject.toLowerCase()
-                    )
-                ).length === 0 && (
+                {improvementStruggles.length === 0 && (
                   <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
                     {activeFilterSubject === "ALL"
                       ? "No weak areas detected."
                       : `No weak areas detected for ${activeFilterSubject}.`}
                   </p>
                 )}
-                {(activeFilterSubject === "ALL"
-                  ? struggles.slice(0, 5)
-                  : struggles.filter(
-                      (st) =>
-                        normalizeSubjectLabel(st.subject).toLowerCase() ===
-                        activeFilterSubject.toLowerCase()
-                    )
-                ).map((st, stIndex) => (
-                  <div
-                    key={`${st.subject}-${st.topic}-${stIndex}`}
-                    className="struggle-row p-3 mb-2 rounded-3 bg-dark d-flex align-items-center justify-content-between"
-                  >
-                    <div>
-                      <div className="fw-semibold text-light" style={{ fontSize: "14px" }}>
-                        {st.topic}
+                {improvementStruggles.map((st, stIndex) => {
+                  const masteryPct = toPercent(st.mastery_score);
+                  const badgeClass = getStatusBadgeClass(statusFromScore(masteryPct));
+                  return (
+                    <div
+                      key={`${st.subject}-${st.topic}-${stIndex}`}
+                      className="struggle-row p-3 mb-2 rounded-3 bg-dark d-flex align-items-center justify-content-between"
+                    >
+                      <div>
+                        <div className="fw-semibold text-light" style={{ fontSize: "14px" }}>
+                          {st.topic}
+                        </div>
+                        <div className="text-muted" style={{ fontSize: "12px" }}>
+                          Subject: {st.subject}
+                        </div>
                       </div>
-                      <div className="text-muted" style={{ fontSize: "12px" }}>
-                        Subject: {st.subject}
-                      </div>
+                      <span className={`pill-badge ${badgeClass}`}>
+                        {Math.round(masteryPct)}% Mastery
+                      </span>
                     </div>
-                    <span className="pill-badge st-attention">
-                      {Math.round(toPercent(st.mastery_score))}% Mastery
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

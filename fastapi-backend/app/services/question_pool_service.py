@@ -1499,6 +1499,17 @@ _SYNTH_STOP_TERMS = frozenset({
 })
 
 
+def _clean_note_sentence(raw: str) -> str:
+    """Strip PDF bullet/box/PUA artifacts and restore intra-word hyphens."""
+    text = str(raw or "")
+    # PDF Symbol/Wingdings fonts often map hyphens to PUA/box glyphs inside compound words (e.g. low□priority)
+    text = re.sub(r"(?<=[A-Za-z0-9])[□\uf02d\uf0be](?=[A-Za-z0-9])", "-", text)
+    # Remove bullet glyphs, checkboxes, replacement chars, and Private Use Area symbols
+    text = re.sub(r"[•●◦▪▫‣⁃■□❏❑❖➢➣➤✔✓\uf000-\uf8ff\ufffd]", " ", text)
+    text = " ".join(text.split()).strip(" :-•—–\t")
+    return text
+
+
 def synthesize_questions_from_context(
     topic: Optional[str],
     context: str,
@@ -1557,7 +1568,10 @@ def synthesize_questions_from_context(
         page_match = re.search(r"\bPage\s*(?:No\.?\s*[:-]?\s*)(\d+)\b", s, re.IGNORECASE)
         if page_match:
             current_citation = f"Notes, Page {page_match.group(1)}"
-            s = re.sub(r"\bPage\s*(?:No\.?\s*[:-]?\s*)\d+\b", "", s, flags=re.IGNORECASE).strip(" :-•\t")
+            s = re.sub(r"\bPage\s*(?:No\.?\s*[:-]?\s*)\d+\b", "", s, flags=re.IGNORECASE)
+        s = _clean_note_sentence(s)
+        if not s:
+            continue
         if len(s) > 260:
             s = s[:257].rsplit(" ", 1)[0].strip() + "..."
         alpha_chars = sum(1 for ch in s if ch.isalpha())
@@ -1580,7 +1594,7 @@ def synthesize_questions_from_context(
                 cleaned_entries.append(entry)
 
     if not cleaned_entries:
-        fallback_line = " ".join(str(context).split()).strip()
+        fallback_line = _clean_note_sentence(str(context))
         if fallback_line:
             cleaned_entries.append((0, fallback_line[:180], current_citation))
         else:

@@ -453,6 +453,31 @@ def sync_struggles_to_revision_schedule(
 # WORKLOAD BALANCING
 # ============================================================
 
+def _reviewed_local_date(last_reviewed_at):
+    """Return local calendar date for a naive-UTC or tz-aware review timestamp."""
+    if not last_reviewed_at:
+        return None
+    if last_reviewed_at.tzinfo is None:
+        last_reviewed_at = last_reviewed_at.replace(tzinfo=timezone.utc)
+    return last_reviewed_at.astimezone().date()
+
+
+def _earliest_eligible_date(task, today: date) -> date:
+    """Earliest calendar date a PENDING task can be placed onto.
+
+    Tasks that have never been reviewed (or whose SM-2 interval has already
+    elapsed relative to last review or stored due date) pull back to `today`
+    when capacity increases instead of staying pinned to an overflow date.
+    """
+    reviewed_date = _reviewed_local_date(getattr(task, "last_reviewed_at", None))
+    if reviewed_date is None:
+        return today
+    interval_days = max(1, int(getattr(task, "interval_days", 1) or 1))
+    sm2_due = reviewed_date + timedelta(days=interval_days)
+    stored_due = getattr(task, "next_review_date", None) or sm2_due
+    return max(today, min(stored_due, sm2_due))
+
+
 def balance_workload(
     db: Session,
     student_id: str,
@@ -462,7 +487,8 @@ def balance_workload(
     exceed student's maximum daily study time.
 
     Lower-priority tasks are moved to future days when
-    necessary.
+    necessary, and previously overflowed PENDING tasks are
+    pulled back when daily capacity increases.
     """
 
     settings = get_or_create_settings(
@@ -499,16 +525,36 @@ def balance_workload(
 
     daily_workload = {}
 
-    # Group tasks by due date and round-robin across subjects so daily capacity
-    # is shared fairly instead of crowding Today with one subject.
+    completed_tasks = (
+        db.query(RevisionSchedule)
+        .filter(
+            RevisionSchedule.student_id == student_id,
+            RevisionSchedule.status == "COMPLETED",
+        )
+        .all()
+    )
+    completed_today_mins = sum(
+        max(0, int(getattr(t, "estimated_minutes", 0) or 0))
+        for t in completed_tasks
+        if _reviewed_local_date(getattr(t, "last_reviewed_at", None)) == today
+    )
+    if completed_today_mins:
+        daily_workload[today] = completed_today_mins
+
+    # Group tasks by earliest eligible date and round-robin across subjects so
+    # daily capacity is shared fairly instead of crowding Today with one subject.
     by_due_date = {}
     for task in pending_tasks:
-        curr_date = max(today, task.next_review_date)
+        curr_date = _earliest_eligible_date(task, today)
         by_due_date.setdefault(curr_date, []).append(task)
 
     ordered_pending = []
     for curr_date in sorted(by_due_date.keys()):
-        day_group = by_due_date[curr_date]
+        day_group = sorted(
+            by_due_date[curr_date],
+            key=lambda t: float(getattr(t, "struggle_score", 0.0) or 0.0),
+            reverse=True,
+        )
         subj_buckets = {}
         for t in day_group:
             skey = " ".join(str(getattr(t, "subject", None) or "General").split()).lower() or "general"
@@ -531,11 +577,7 @@ def balance_workload(
 
     for task in ordered_pending:
 
-        # Move overdue tasks to today
-        curr_date = max(
-            today,
-            task.next_review_date,
-        )
+        curr_date = _earliest_eligible_date(task, today)
 
         target_date = curr_date
 

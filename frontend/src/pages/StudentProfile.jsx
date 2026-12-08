@@ -15,6 +15,7 @@ import { authFetch } from "../utils/authFetch";
 import { normalizeSubjectLabel } from "../utils/subjectStore";
 
 const API_URL = FASTAPI_URL;
+const MASTERY_THRESHOLD_PCT = 85;
 
 export default function StudentProfile() {
   const { user } = useContext(AuthContext);
@@ -157,7 +158,7 @@ export default function StudentProfile() {
   };
 
   const getProgressVariant = (percentage) => {
-    if (percentage >= 80) return "success";
+    if (percentage >= MASTERY_THRESHOLD_PCT) return "success";
     if (percentage >= 50) return "warning";
     return "danger";
   };
@@ -392,7 +393,7 @@ export default function StudentProfile() {
                             className="fw-semibold"
                             style={{
                               color:
-                                percentage >= 80
+                                percentage >= MASTERY_THRESHOLD_PCT
                                   ? "#4ade80"
                                   : percentage >= 50
                                   ? "#facc15"

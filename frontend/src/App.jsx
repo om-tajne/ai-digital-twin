@@ -14,7 +14,6 @@ import PDFUpload from "./pages/PDFUpload";
 import StudentProfile from "./pages/StudentProfile";
 import VivaRoom from "./pages/VivaRoom";
 import StudyPlanner from "./pages/StudyPlanner";
-import ForgotPassword from "./pages/ForgotPassword";
 
 import { AuthContext } from "./context/AuthContext";
 import { AuthProvider } from "./context/AuthProvider";
@@ -34,8 +33,6 @@ function AppShell() {
         <Route path="/login" element={<Login />} />
 
         <Route path="/signup" element={<Signup />} />
-
-        <Route path="/forgotpassword" element={<ForgotPassword />} />
 
         <Route
           path="/dashboard"
