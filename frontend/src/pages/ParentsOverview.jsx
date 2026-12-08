@@ -558,7 +558,7 @@ export default function ParentsOverview() {
             <div className="metric-grid mb-4">
               <div className="metric-tile">
                 <div className="metric-val text-emerald-400">{overall_stats.mastered_topics}</div>
-                <div className="metric-lbl">Mastered Topics (&gt;85%)</div>
+                <div className="metric-lbl">Mastered Topics (&gt;=85%)</div>
               </div>
               <div className="metric-tile">
                 <div className="metric-val text-blue-400">{overall_stats.proficient_topics}</div>

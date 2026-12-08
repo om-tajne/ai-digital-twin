@@ -797,9 +797,6 @@ def record_topic_review(
     schedule.easiness_factor = new_ef
     schedule.interval_days = new_interval
     schedule.last_reviewed_at = now_time
-
-    # IMPORTANT:
-    # Use new_interval, not undefined interval_days
     schedule.next_review_date = (
         today + timedelta(days=new_interval)
     )

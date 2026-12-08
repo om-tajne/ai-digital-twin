@@ -1,12 +1,5 @@
 """
-test_sm2_service.py
-
-These tests target sm2_service ONLY (no DB) since that's where the
-actual algorithm risk lives — the repository layer is a thin pass-
-through you can sanity-check manually against Postgres once this
-passes.
-
-Run with: pytest test_sm2_service.py -v
+Unit tests for the SM-2 spaced repetition algorithm.
 """
 
 from datetime import date, timedelta

@@ -27,7 +27,7 @@ If you are opening the app for the first time, just follow these steps:
 
 5. **Follow Your Daily Revision Plan (`/study-planner`)**
    - Open **Study Planner** to see a realistic daily to-do list made from your weak spots.
-   - Pick your comfortable **Daily limit** (`15m` up to `4h`; default `1h`). Extra tasks overflow to upcoming days and pull back to Today if you raise your limit.
+   - Pick your comfortable **Daily limit** (`30m` to `3h` in the dropdown; default `1h`). Extra tasks overflow to upcoming days and pull back to Today if you raise your limit.
    - After studying a card, click **Revised** (schedules it farther out) or **Still hard** (schedules it again for tomorrow).
 
 6. **Track Progress (`/student-profile` & `/parents-dashboard`)**
@@ -61,7 +61,7 @@ If you are opening the app for the first time, just follow these steps:
   Accuracy = round((Correct Answers / Total Questions) * 100)
   ```
 - **Viva Score (`0–10`) & Accuracy (%):**
-  Each spoken or typed answer is graded from **`0` to `10`** (`>= 7` = Correct, `4–6.9` = Partially Correct, `< 4` = Needs Work). Answers scoring **`>= 7`** count as correct when updating topic mastery.
+  Each spoken or typed answer is graded from **`0` to `10`** (`>= 7` = **Correct**, `4–6.9` = **Partial**, `< 4` = **Incorrect**). Answers scoring **`>= 7`** count as correct when updating topic mastery.
   ```text
   Average Score = sum(Question Scores) / Total Questions
   Viva Accuracy = round((Average Score / 10) * 100)
@@ -125,7 +125,7 @@ Turns your weak topics (`< 85%` mastery) into a balanced daily schedule using **
     - `n > 2` → **`round(previous_interval * EF')` days**
     - *(Also adds `+5` correct / `+5` total questions toward your topic mastery score.)*
   - Clicking **Still hard** (`q = 2`, below pass threshold `3`) resets the streak (`n = 0`) and schedules a retry for **tomorrow (`1 day`)**, adding `+2` correct / `+5` total questions toward your topic mastery score.
-- **Daily Workload Balancing:** Topics are spread across subjects by highest struggle first up to your **Daily limit** (`15–240` min; default **`60` min**). Tasks that don't fit Today overflow to upcoming days and automatically pull back to Today if you raise your Daily limit (while respecting already-completed minutes today and future SM-2 review dates).
+- **Daily Workload Balancing:** Topics are spread across subjects by highest struggle first up to your **Daily limit** (`30m–3h` in the dropdown, `15–240` min in the API; default **`60` min**). Tasks that don't fit Today overflow to upcoming days and automatically pull back to Today if you raise your Daily limit (while respecting already-completed minutes today and future SM-2 review dates).
 
 ---
 

@@ -67,7 +67,7 @@ from worker.tasks import process_chunk_embedding, process_pdf_task
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Lightweight in-process tracker for background PDF tasks (and Celery test mocks)
+# In-process tracker for background PDF tasks
 TASK_STATUS_STORE: dict[str, dict] = {}
 _TASK_STATUS_LOCK = threading.Lock()
 
