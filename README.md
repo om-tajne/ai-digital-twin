@@ -36,23 +36,20 @@ If you are opening the app for the first time, just follow these steps:
 
 ---
 
-## Architecture
+## Project Structure
 
-```text
-ai-digital-twin/
-├── frontend/                  # React + Vite UI (pages, charts, auth context, Nginx config)
-│   └── src/pages/             # Home, Library, TestPage, VivaRoom, Dashboard, StudyPlanner,
-│                              # ParentsOverview, StudentProfile, PDFUpload, Login, Signup
-├── fastapi-backend/           # Python AI & learning engine
-│   ├── app/api/routes.py      # REST & WebSocket API endpoints
-│   ├── app/services/          # BKT mastery, struggles, SM-2 planner, RAG, Viva, LLM, PDF/OCR
-│   ├── worker/                # Celery background tasks for PDF processing & quiz pre-warming
-│   └── tests/                 # Pytest unit & integration suite
-├── node-backend/              # Express API gateway (JWT login/signup, student proxies, payment draft)
-├── database/                  # Shared SQLAlchemy models, migrations, demo & weight seeders
-├── scripts/                   # Cross-platform startup (start.js) and seeding (seed.js) helpers
-└── docker-compose.yml         # Full multi-container stack setup
-```
+| Path | Description |
+| :--- | :--- |
+| `frontend/src/pages/` | React UI pages (`Home`, `Library`, `TestPage`, `VivaRoom`, `Dashboard`, `StudyPlanner`, `ParentsOverview`, `StudentProfile`, `PDFUpload`, `Login`, `Signup`) |
+| `fastapi-backend/app/api/routes.py` | REST and WebSocket API endpoints |
+| `fastapi-backend/app/services/` | BKT mastery, Top Struggles, SM-2 planner, RAG, Viva, LLM, and PDF/OCR services |
+| `fastapi-backend/worker/` | Celery background worker for PDF processing and quiz pre-warming |
+| `fastapi-backend/tests/` | Pytest unit and integration test suite |
+| `node-backend/` | Express gateway for JWT login, signup, and student proxies |
+| `database/` | Shared SQLAlchemy models, migrations, and syllabus weight seeders |
+| `scripts/` | Cross-platform startup helper (`start.js`) |
+| `docker-compose.yml` | Multi-container Docker setup |
+| [`scope.md`](scope.md) | Project scope and future roadmap notes |
 
 ---
 
@@ -129,14 +126,6 @@ Turns your weak topics (`< 85%` mastery) into a balanced daily schedule using **
     - *(Also adds `+5` correct / `+5` total questions toward your topic mastery score.)*
   - Clicking **Still hard** (`q = 2`, below pass threshold `3`) resets the streak (`n = 0`) and schedules a retry for **tomorrow (`1 day`)**, adding `+2` correct / `+5` total questions toward your topic mastery score.
 - **Daily Workload Balancing:** Topics are spread across subjects by highest struggle first up to your **Daily limit** (`15–240` min; default **`60` min**). Tasks that don't fit Today overflow to upcoming days and automatically pull back to Today if you raise your Daily limit (while respecting already-completed minutes today and future SM-2 review dates).
-
----
-
-## Scope
-
-1. **Pro Plan is just a placeholder (as per manager instruction)**
-2. **Dedicated Standalone Parent Accounts & Multi-Student Switching** — Parents Dashboard currently displays the logged-in student's read-only view; separate guardian login accounts and switching between multiple children are planned for future scope.
-3. **Quiz-Only Weak-Topic Practice** — Clicking **Practice Now** from Top Struggles or Study Planner launches a quick pre-cached MCQ Quiz (tuned for fast loading and objective BKT scoring) instead of an oral Viva; targeted Viva drills for weak spots are left for future scope.
 
 ---
 
