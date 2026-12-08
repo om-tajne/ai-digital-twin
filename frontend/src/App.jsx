@@ -2,7 +2,6 @@ import { useContext } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 
 import Header from "./components/Header";
-import Footer from "./components/Footer";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
@@ -91,7 +90,7 @@ function AppShell() {
         />
       </Routes>
 
-      <Footer />
+      <div style={{ height: "3rem", backgroundColor: "#0F172A" }} aria-hidden="true" />
     </BrowserRouter>
   );
 }

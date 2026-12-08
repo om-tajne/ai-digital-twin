@@ -29,9 +29,7 @@ from app.services.embedding_service import (
 logger = logging.getLogger(__name__)
 
 
-# ============================================================
 # CELERY TEST / EMBEDDING TASK
-# ============================================================
 
 @celery_app.task(name="process_chunk_embedding")
 def process_chunk_embedding(
@@ -53,9 +51,7 @@ def process_chunk_embedding(
     }
 
 
-# ============================================================
 # PDF PROCESSING TASK
-# ============================================================
 
 @celery_app.task(name="process_pdf")
 def process_pdf_task(
@@ -90,9 +86,7 @@ def process_pdf_task(
         print(f"[Worker] Student ID: {student_id}")
         print(f"[Worker] Subject: {subject}")
 
-        # ----------------------------------------------------
         # 1. Validate student ID
-        # ----------------------------------------------------
 
         try:
 
@@ -109,9 +103,7 @@ def process_pdf_task(
                 f"Invalid student_id: {student_id}"
             )
 
-        # ----------------------------------------------------
         # 2. Validate subject
-        # ----------------------------------------------------
 
         if not subject or not subject.strip():
 
@@ -150,9 +142,7 @@ def process_pdf_task(
         except Exception:
             pass
 
-        # ----------------------------------------------------
         # 3. Check PDF exists
-        # ----------------------------------------------------
 
         if not os.path.exists(file_path):
 
@@ -160,9 +150,7 @@ def process_pdf_task(
                 f"PDF file not found: {file_path}"
             )
 
-        # ----------------------------------------------------
         # 4. Read PDF
-        # ----------------------------------------------------
 
         with open(
             file_path,
@@ -181,9 +169,7 @@ def process_pdf_task(
             "[Worker] PDF loaded successfully"
         )
 
-        # ----------------------------------------------------
         # 5. Extract text / OCR
-        # ----------------------------------------------------
 
         text = extract_text_from_pdf(
             pdf_bytes
@@ -205,9 +191,7 @@ def process_pdf_task(
             f"{len(text)} characters"
         )
 
-        # ----------------------------------------------------
         # 6. Create document record
-        # ----------------------------------------------------
 
         document = Document(
             student_id=student_uuid,
@@ -229,9 +213,7 @@ def process_pdf_task(
             f"{document.subject}"
         )
 
-        # ----------------------------------------------------
         # 7. Chunk extracted text
-        # ----------------------------------------------------
 
         chunks = chunk_text(text)
 
@@ -243,10 +225,8 @@ def process_pdf_task(
             f"{len(chunks)} chunks"
         )
 
-        # ----------------------------------------------------
         # 8. Fast local index vectors (returns upload "Ready" immediately;
         #    semantic embeddings upgrade asynchronously in background)
-        # ----------------------------------------------------
 
         embeddings = FallbackEmbeddings().embed_documents(chunks)
 
@@ -259,9 +239,7 @@ def process_pdf_task(
             f"[Worker] Indexed {len(embeddings)} fast chunk vectors"
         )
 
-        # ----------------------------------------------------
         # 9. Store knowledge chunks
-        # ----------------------------------------------------
 
         knowledge_chunks = [
             KnowledgeChunk(
@@ -278,9 +256,7 @@ def process_pdf_task(
         ]
         db.add_all(knowledge_chunks)
 
-        # ----------------------------------------------------
         # 10. Commit
-        # ----------------------------------------------------
 
         db.commit()
 
@@ -295,9 +271,7 @@ def process_pdf_task(
 
         print("=" * 60)
 
-        # ----------------------------------------------------
         # 11. Delete temporary PDF on success
-        # ----------------------------------------------------
 
         if os.path.exists(file_path):
             try:

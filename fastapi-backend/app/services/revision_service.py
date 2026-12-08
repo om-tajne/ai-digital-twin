@@ -18,9 +18,7 @@ from app.services.struggle_service import (
 )
 
 
-# ============================================================
 # SM-2 SPACED REPETITION ALGORITHM (delegates to sm2_service)
-# ============================================================
 
 def calculate_sm2(
     repetition: int,
@@ -42,9 +40,7 @@ def calculate_sm2(
     return ns.repetition_number, round(ns.easiness_factor, 3), max(1, ns.interval_days)
 
 
-# ============================================================
 # PRIORITY & STUDY TIME
-# ============================================================
 
 def determine_priority(
     struggle_score: float,
@@ -91,9 +87,7 @@ def estimate_study_minutes(
     )
 
 
-# ============================================================
 # REVISION SETTINGS
-# ============================================================
 
 def get_or_create_settings(
     db: Session,
@@ -126,9 +120,7 @@ def get_or_create_settings(
     return settings
 
 
-# ============================================================
 # SYNC STRUGGLES TO REVISION SCHEDULE
-# ============================================================
 
 def _normalize_topic_key(subject: str, topic: str) -> tuple[str, str]:
     subj = " ".join(str(subject or "").split()) or "General"
@@ -258,9 +250,7 @@ def sync_struggles_to_revision_schedule(
 
     today = date.today()
 
-    # --------------------------------------------------------
     # Get struggling topics (balanced across active subjects)
-    # --------------------------------------------------------
 
     struggles = _select_subject_balanced_struggles(
         get_top_struggles(
@@ -280,9 +270,7 @@ def sync_struggles_to_revision_schedule(
         or []
     )
 
-    # --------------------------------------------------------
     # Fallback to active non-archived, unmastered StudentMastery
-    # --------------------------------------------------------
 
     if not struggles:
 
@@ -303,9 +291,7 @@ def sync_struggles_to_revision_schedule(
             )
         struggles = _select_subject_balanced_struggles(raw_fallback, max_total=20)
 
-    # --------------------------------------------------------
     # Normalise + de-duplicate struggles
-    # --------------------------------------------------------
     # The same topic can appear several times (different casing, stray
     # spaces, blank vs "General" subject). The table is unique on
     # (student, subject, topic), so merge duplicates first and keep the
@@ -337,9 +323,7 @@ def sync_struggles_to_revision_schedule(
                 "syllabus_weight": float(item.get("syllabus_weight", 1.0)),
             }
 
-    # --------------------------------------------------------
     # Existing schedules, indexed by the same normalised key
-    # --------------------------------------------------------
 
     existing_by_key = {}
 
@@ -354,9 +338,7 @@ def sync_struggles_to_revision_schedule(
             row,
         )
 
-    # --------------------------------------------------------
     # Create/update revision schedules
-    # --------------------------------------------------------
 
     for key, item in unique_items.items():
 
@@ -372,9 +354,7 @@ def sync_struggles_to_revision_schedule(
             syllabus_weight,
         )
 
-        # ----------------------------------------------------
         # Create new schedule
-        # ----------------------------------------------------
 
         if not existing:
 
@@ -400,9 +380,7 @@ def sync_struggles_to_revision_schedule(
             db.add(new_schedule)
             existing_by_key[key] = new_schedule
 
-        # ----------------------------------------------------
         # Update existing schedule
-        # ----------------------------------------------------
 
         else:
 
@@ -449,9 +427,7 @@ def sync_struggles_to_revision_schedule(
     db.commit()
 
 
-# ============================================================
 # WORKLOAD BALANCING
-# ============================================================
 
 def _reviewed_local_date(last_reviewed_at):
     """Return local calendar date for a naive-UTC or tz-aware review timestamp."""
@@ -499,9 +475,7 @@ def balance_workload(
     max_daily_mins = settings.max_daily_minutes
     today = date.today()
 
-    # --------------------------------------------------------
     # Get pending tasks
-    # --------------------------------------------------------
 
     pending_tasks = (
         db.query(RevisionSchedule)
@@ -519,9 +493,7 @@ def balance_workload(
     if not pending_tasks:
         return
 
-    # --------------------------------------------------------
     # Track workload for each date
-    # --------------------------------------------------------
 
     daily_workload = {}
 
@@ -581,9 +553,7 @@ def balance_workload(
 
         target_date = curr_date
 
-        # ----------------------------------------------------
         # Find a date where task fits
-        # ----------------------------------------------------
 
         while True:
 
@@ -612,9 +582,7 @@ def balance_workload(
     db.commit()
 
 
-# ============================================================
 # GET REVISION PLAN
-# ============================================================
 
 def get_revision_plan(
     db: Session,
@@ -644,9 +612,7 @@ def get_revision_plan(
 
     today = date.today()
 
-    # --------------------------------------------------------
     # Get all tasks
-    # --------------------------------------------------------
 
     tasks = (
         db.query(RevisionSchedule)
@@ -660,9 +626,7 @@ def get_revision_plan(
         .all()
     )
 
-    # --------------------------------------------------------
     # Separate tasks
-    # --------------------------------------------------------
 
     today_tasks = [
         task
@@ -701,9 +665,7 @@ def get_revision_plan(
         for task in today_tasks
     )
 
-    # --------------------------------------------------------
     # Format task
-    # --------------------------------------------------------
 
     def format_task(task):
 
@@ -731,9 +693,7 @@ def get_revision_plan(
             ),
         }
 
-    # --------------------------------------------------------
     # Return revision plan
-    # --------------------------------------------------------
 
     return {
         "student_id": student_id,
@@ -764,9 +724,7 @@ def get_revision_plan(
     }
 
 
-# ============================================================
 # RECORD TOPIC REVIEW
-# ============================================================
 
 def record_topic_review(
     db: Session,
@@ -788,9 +746,7 @@ def record_topic_review(
     8. Clear struggle cache.
     """
 
-    # --------------------------------------------------------
     # Find revision schedule
-    # --------------------------------------------------------
 
     schedule = (
         db.query(RevisionSchedule)
@@ -806,9 +762,7 @@ def record_topic_review(
             "Revision task not found."
         )
 
-    # --------------------------------------------------------
     # Calculate SM-2 + record RevisionHistory audit row
-    # --------------------------------------------------------
 
     ef_before = float(schedule.easiness_factor)
     interval_before = int(schedule.interval_days)
@@ -837,9 +791,7 @@ def record_topic_review(
     )
     db.add(history_entry)
 
-    # --------------------------------------------------------
     # Update schedule
-    # --------------------------------------------------------
 
     schedule.repetition_number = new_rep
     schedule.easiness_factor = new_ef
@@ -854,9 +806,7 @@ def record_topic_review(
 
     schedule.status = "COMPLETED"
 
-    # --------------------------------------------------------
     # Update StudentMastery
-    # --------------------------------------------------------
 
     subj_clean = " ".join(str(schedule.subject or "").split()).lower()
     topic_clean = " ".join(str(schedule.topic or "").split()).lower()
@@ -909,9 +859,7 @@ def record_topic_review(
             4,
         )
 
-        # ----------------------------------------------------
         # Save mastery history
-        # ----------------------------------------------------
 
         history = StudentMasteryHistory(
             student_id=student_id,
@@ -925,9 +873,7 @@ def record_topic_review(
 
         db.add(history)
 
-    # --------------------------------------------------------
     # Clear struggle cache
-    # --------------------------------------------------------
 
     try:
 
@@ -940,9 +886,7 @@ def record_topic_review(
     except Exception:
         pass
 
-    # --------------------------------------------------------
     # Save changes
-    # --------------------------------------------------------
 
     db.commit()
     db.refresh(schedule)
@@ -950,9 +894,7 @@ def record_topic_review(
     return schedule
 
 
-# ============================================================
 # UPDATE REVISION SETTINGS
-# ============================================================
 
 def update_revision_settings(
     db: Session,

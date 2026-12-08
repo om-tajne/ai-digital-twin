@@ -16,9 +16,7 @@ const API_BASE_URL = FASTAPI_API_URL;
 
 const DAILY_LIMIT_OPTIONS = [30, 45, 60, 90, 120, 180];
 
-// ============================================================
 // HELPERS
-// ============================================================
 
 function getStudentId() {
   try {
@@ -137,9 +135,7 @@ function normalizeTask(task) {
   };
 }
 
-// ============================================================
 // COMPONENT
-// ============================================================
 
 export default function StudyPlanner() {
   const navigate = useNavigate();
@@ -163,9 +159,7 @@ export default function StudyPlanner() {
   const [busyTask, setBusyTask] = useState(null);
   const [showInfo, setShowInfo] = useState(false);
 
-  // ------------------------------------------------------------
   // LOAD PLAN
-  // ------------------------------------------------------------
 
   const loadPlanData = useCallback(async (id) => {
     const response = await authFetch(`${API_BASE_URL}/revision/${id}/plan`);
@@ -299,9 +293,7 @@ export default function StudyPlanner() {
     };
   }, [studentId]);
 
-  // ------------------------------------------------------------
   // DERIVED DATA
-  // ------------------------------------------------------------
 
   const availableSubjects = useMemo(
     () =>
@@ -392,9 +384,7 @@ export default function StudyPlanner() {
   const hasAnyTasks = filteredPlan.allTasks.length > 0;
   const hasTotalTasks = plan.allTasks.length > 0;
 
-  // ------------------------------------------------------------
   // ACTIONS
-  // ------------------------------------------------------------
 
   const reviewTask = async (task, qualityScore) => {
     setBusyTask(task.id);
@@ -463,16 +453,14 @@ export default function StudyPlanner() {
     );
   };
 
-  // ------------------------------------------------------------
   // RENDER
-  // ------------------------------------------------------------
 
   const isToday = selectedDate === todayKey;
 
   return (
     <div className="sp-page">
       <div className="sp-container">
-        {/* ============ MAIN CARD ============ */}
+        {/* Main Card */}
         <div className="sp-card">
           <div className="sp-header">
             <div>
@@ -652,7 +640,7 @@ export default function StudyPlanner() {
             </div>
           ) : (
             <>
-              {/* ---------- stats ---------- */}
+              {/* stats */}
               <div className="sp-stats">
                 <div className="sp-stat">
                   <span className="sp-stat-label">
@@ -692,7 +680,7 @@ export default function StudyPlanner() {
                 </div>
               </div>
 
-              {/* ---------- week strip ---------- */}
+              {/* week strip */}
               <div className="sp-week">
                 {weekStrip.map((day) => (
                   <button
@@ -714,7 +702,7 @@ export default function StudyPlanner() {
                 ))}
               </div>
 
-              {/* ---------- selected day ---------- */}
+              {/* selected day */}
               <div className="sp-section-head">
                 <i className="bi bi-calendar-event me-2" />
                 {relativeDayLabel(selectedDate, todayKey)} · {formatLongDate(selectedDate)}
@@ -858,7 +846,7 @@ export default function StudyPlanner() {
           )}
         </div>
 
-        {/* ============ UPCOMING CARD ============ */}
+        {/* Upcoming Card */}
         {!error && hasAnyTasks && (
           <div className="sp-card">
             <div className="sp-header sp-header-tight">

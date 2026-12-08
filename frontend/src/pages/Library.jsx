@@ -55,9 +55,7 @@ export default function Library() {
 
   const fileInputRef = useRef(null)
 
-  // ---------------------------------------------------------
   // FETCH DOCUMENTS
-  // ---------------------------------------------------------
 
   const loadDocumentsList = useCallback(async (id) => {
     const response = await authFetch(
@@ -137,9 +135,7 @@ export default function Library() {
     }
   }, [studentId, loadDocumentsList])
 
-  // ---------------------------------------------------------
   // SUBJECTS
-  // ---------------------------------------------------------
 
   const subjects = useMemo(() => {
     const subjectMap = new Map()
@@ -196,9 +192,7 @@ export default function Library() {
     return canonical
   }
 
-  // ---------------------------------------------------------
   // SEARCH
-  // ---------------------------------------------------------
 
   const query = normalizeQuery(searchQuery)
 
@@ -262,9 +256,7 @@ export default function Library() {
     sortMode,
   ])
 
-  // ---------------------------------------------------------
   // RECENT DOCUMENTS
-  // ---------------------------------------------------------
 
   const recentDocuments = useMemo(() => {
     return [...documents]
@@ -276,9 +268,7 @@ export default function Library() {
       .slice(0, 6)
   }, [documents])
 
-  // ---------------------------------------------------------
   // UPLOAD
-  // ---------------------------------------------------------
 
   const resetUploadModal = () => {
     setShowUploadModal(false)
@@ -442,9 +432,7 @@ export default function Library() {
     }
   }
 
-  // ---------------------------------------------------------
   // DELETE - FRONTEND READY
-  // ---------------------------------------------------------
 
   const handleDelete = (document) => {
     setItemToDelete(document)
@@ -553,9 +541,7 @@ export default function Library() {
     }
   }
 
-  // ---------------------------------------------------------
   // SUBJECT SELECTION
-  // ---------------------------------------------------------
 
   const handleSubjectClick = (subject) => {
     setSelectedSubject(subject)
@@ -567,9 +553,7 @@ export default function Library() {
     })
   }
 
-  // ---------------------------------------------------------
   // OPEN FILE
-  // ---------------------------------------------------------
 
   const handleOpenFile = (file) => {
     console.log('Open file:', file)
@@ -578,9 +562,7 @@ export default function Library() {
     // backend PDF view/download endpoint can be connected here.
   }
 
-  // ---------------------------------------------------------
   // EMPTY STATES
-  // ---------------------------------------------------------
 
   const hasDocuments = documents.length > 0
 
@@ -592,9 +574,7 @@ export default function Library() {
     <>
       <div className="library-page min-vh-100 text-light">
 
-        {/* =====================================================
-            HEADER
-        ====================================================== */}
+        {/* Header */}
 
         <header className="library-header">
           <div className="library-header-inner">
@@ -660,15 +640,11 @@ export default function Library() {
           </div>
         </header>
 
-        {/* =====================================================
-            MAIN
-        ====================================================== */}
+        {/* Main */}
 
         <main className="library-main">
 
-          {/* ===================================================
-              STATS
-          ==================================================== */}
+          {/* Stats */}
 
           <section className="library-stats">
 
@@ -722,9 +698,7 @@ export default function Library() {
 
           </section>
 
-          {/* ===================================================
-              SUBJECTS
-          ==================================================== */}
+          {/* Subjects */}
 
           <section className="library-section">
 
@@ -934,9 +908,7 @@ export default function Library() {
             )}
           </section>
 
-          {/* ===================================================
-              DOCUMENTS
-          ==================================================== */}
+          {/* Documents */}
 
           <section className="library-section documents-section">
 
@@ -1139,9 +1111,7 @@ export default function Library() {
 
         </main>
 
-        {/* =====================================================
-            FLOATING UPLOAD BUTTON
-        ====================================================== */}
+        {/* Floating Upload Button */}
 
         <button
           type="button"
@@ -1156,9 +1126,7 @@ export default function Library() {
           <i className="bi bi-plus-lg" />
         </button>
 
-        {/* =====================================================
-            UPLOAD MODAL
-        ====================================================== */}
+        {/* Upload Modal */}
 
         <Modal
           show={showUploadModal}
@@ -1377,9 +1345,7 @@ export default function Library() {
           </Modal.Footer>
         </Modal>
 
-        {/* =====================================================
-            DELETE DOCUMENT MODAL
-        ====================================================== */}
+        {/* Delete Document Modal */}
 
         <Modal
           show={itemToDelete !== null}
@@ -1466,9 +1432,7 @@ export default function Library() {
           </Modal.Footer>
         </Modal>
 
-        {/* =====================================================
-            DELETE SUBJECT MODAL
-        ====================================================== */}
+        {/* Delete Subject Modal */}
 
         <Modal
           show={subjectToDelete !== null}
@@ -1545,9 +1509,7 @@ export default function Library() {
 
       </div>
 
-      {/* =======================================================
-          PAGE STYLES
-      ======================================================== */}
+      {/* Page Styles */}
 
       <style>{`
 

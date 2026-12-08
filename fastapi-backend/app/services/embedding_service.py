@@ -178,9 +178,7 @@ class EmbeddingService:
         return vectors, len(vectors) == len(valid_texts)
 
 
-# -----------------------------------------
 # Shared singleton instance
-# -----------------------------------------
 _embedding_service_instance = None
 
 def get_embedding_service() -> EmbeddingService:

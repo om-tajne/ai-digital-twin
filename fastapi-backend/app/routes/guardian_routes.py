@@ -26,9 +26,7 @@ from app.services.guardian_access_service import (
 router = APIRouter(prefix="/guardian", tags=["guardian"])
 
 
-# ============================================================
 # SCHEMAS
-# ============================================================
 
 class GuardianSignup(BaseModel):
     email: str
@@ -41,9 +39,7 @@ class GuardianLogin(BaseModel):
     password: str
 
 
-# ============================================================
 # AUTH DEPENDENCY (this is the scope gate every route below uses)
-# ============================================================
 
 def get_current_guardian(
     authorization: Optional[str] = Header(None),
@@ -73,9 +69,7 @@ def get_current_guardian(
     return guardian
 
 
-# ============================================================
 # SIGNUP / LOGIN
-# ============================================================
 
 @router.post("/signup")
 def guardian_signup(payload: GuardianSignup, db: Session = Depends(get_db)):
@@ -153,9 +147,7 @@ def guardian_login(payload: GuardianLogin, db: Session = Depends(get_db)):
     }
 
 
-# ============================================================
 # SCOPE-GATED READ-ONLY ENDPOINTS
-# ============================================================
 
 @router.get("/students")
 def list_my_students(

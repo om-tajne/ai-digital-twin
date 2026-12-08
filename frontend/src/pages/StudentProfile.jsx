@@ -203,7 +203,7 @@ export default function StudentProfile() {
           maxWidth: "1200px",
         }}
       >
-        {/* ================= HEADER ================= */}
+        {/* Header */}
 
         <div
           className="mb-4 p-4"
@@ -246,7 +246,7 @@ export default function StudentProfile() {
           </div>
         </div>
 
-        {/* ================= ERROR ================= */}
+        {/* Error */}
 
         {error && (
           <Alert variant="danger">
@@ -264,7 +264,7 @@ export default function StudentProfile() {
           </Alert>
         )}
 
-        {/* ================= EMPTY STATE ================= */}
+        {/* Empty State */}
 
         {!error && mastery.length === 0 && (
           <Card
@@ -298,7 +298,7 @@ export default function StudentProfile() {
           </Card>
         )}
 
-        {/* ================= SUBJECT SECTIONS ================= */}
+        {/* Subject Sections */}
 
         {Object.entries(subjectSummary).map(
           ([subject, topics]) => (
@@ -468,7 +468,7 @@ export default function StudentProfile() {
         )}
       </div>
 
-      {/* ================= CARD HOVER ================= */}
+      {/* Card Hover */}
 
       <style>
         {`

@@ -1704,6 +1704,6 @@ def seed_all() -> dict:
 
 if __name__ == "__main__":
     result = seed_all()
-    print("✅ Seeded presentation & submission demo data:")
+    print("Seeded presentation & submission demo data:")
     for key, val in result.items():
         print(f"  - {key}: {val}")

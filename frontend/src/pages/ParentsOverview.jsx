@@ -62,7 +62,7 @@ const EMPTY_DASHBOARD = {
 
 const STATUS_FILTERS = ["ALL", "Mastered", "Proficient", "Developing", "Needs Attention"];
 
-// ---------- helpers ----------
+// ---------- helpers
 const clamp = (n, min = 0, max = 100) => Math.min(max, Math.max(min, Number(n) || 0));
 
 // Accepts 0-1 fractions or 0-100 percentages and returns 0-100.
@@ -396,7 +396,7 @@ export default function ParentsOverview() {
 
   const mastery = clamp(overall_stats?.overall_mastery);
 
-  // ---------- Loading / empty states ----------
+  // ---------- Loading / empty states
   if (dashLoading) {
     return (
       <div
@@ -439,7 +439,7 @@ export default function ParentsOverview() {
       <style>{STYLES}</style>
 
       <div className="po-container">
-        {/* ================= GUARDIAN PORTAL HEADER ================= */}
+        {/* Guardian Portal Header */}
         <div className="guardian-portal-bar">
           <div className="d-flex align-items-center gap-3 flex-wrap">
             <span className="portal-badge">
@@ -466,7 +466,7 @@ export default function ParentsOverview() {
           </div>
         )}
 
-        {/* ================= AI PARENT INSIGHT NOTE ================= */}
+        {/* Ai Parent Insight Note */}
         <div className="ai-insight-box">
           <div className="d-flex align-items-center gap-2 mb-2 fw-semibold">
             <BrainCircuit size={20} className="text-info" />
@@ -485,15 +485,15 @@ export default function ParentsOverview() {
             className="d-flex align-items-center gap-3 pt-2 text-muted flex-wrap"
             style={{ fontSize: "13px" }}
           >
-            <span>
-              🌟 Strongest Area:{" "}
+            <span className="d-inline-flex align-items-center gap-1">
+              <Award size={15} className="text-emerald-400" /> Strongest Area:{" "}
               <strong className="text-emerald-400">
                 {ai_insights?.strongest_subject || "Not available yet"}
               </strong>
             </span>
             <span>·</span>
-            <span>
-              🎯 Priority Focus:{" "}
+            <span className="d-inline-flex align-items-center gap-1">
+              <AlertTriangle size={15} className="text-amber-400" /> Priority Focus:{" "}
               <strong className="text-amber-400">
                 {ai_insights?.weakest_topic || "Not available yet"}
               </strong>
@@ -501,7 +501,7 @@ export default function ParentsOverview() {
           </div>
         </div>
 
-        {/* ================= OVERALL MASTERY & KEY METRICS ================= */}
+        {/* Overall Mastery & Key Metrics */}
         <div className="po-grid-top">
           <div className="po-card po-card-glass text-center">
             <div className="po-card-header">
@@ -602,14 +602,16 @@ export default function ParentsOverview() {
               <div className="col-6 col-sm-3">
                 <div className="p-3 bg-dark rounded-3 border border-secondary border-opacity-25">
                   <div className="text-muted" style={{ fontSize: "11px" }}>READ-ONLY ACCESS</div>
-                  <div className="fs-6 fw-bold text-success mt-1">Active 🛡️</div>
+                  <div className="fs-6 fw-bold text-success mt-1 d-inline-flex align-items-center gap-1">
+                    Active <ShieldCheck size={16} />
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* ================= TOPIC MASTERY HEATMAP GRID ================= */}
+        {/* Topic Mastery Heatmap Grid */}
         <div className="heatmap-section">
           <div className="po-card">
             <div className="d-flex align-items-start justify-content-between flex-wrap gap-3 mb-3">
@@ -695,7 +697,7 @@ export default function ParentsOverview() {
           </div>
         </div>
 
-        {/* ================= SUBJECT BREAKDOWN + TRAJECTORY ================= */}
+        {/* Subject Breakdown + Trajectory */}
         <div className="row g-4 mb-4">
           <div className="col-12 col-lg-7">
             <div className="po-card h-100">
@@ -909,7 +911,7 @@ export default function ParentsOverview() {
         </div>
       </div>
 
-      {/* ================= TOPIC DETAIL MODAL ================= */}
+      {/* Topic Detail Modal */}
       {activeTopicModal && (
         <div
           className="po-modal-backdrop"

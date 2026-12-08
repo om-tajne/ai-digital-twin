@@ -1,42 +1,14 @@
 """
-sm2_service.py
-
-Pure implementation of the SM-2 spaced repetition algorithm
-(Piotr Wozniak / SuperMemo-2, 1987 version).
-
-Deliberately has ZERO database or FastAPI imports. It takes plain
-numbers in, returns plain numbers out. This makes it trivial to unit
-test and keeps it reusable later by the Task Generator (Task 2) and
-the API layer (Task 3) without those layers needing to know HOW the
-schedule is computed.
-
-Reference config from the PRD (F5 Revision Planner):
-    sm2_initial_ef = 2.5
+SM-2 spaced repetition algorithm (SuperMemo-2).
 """
 
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-# ---- Constants -------------------------------------------------------
-
-# Starting easiness factor for a topic that has never been reviewed.
-# Matches PRD config: sm2_initial_ef=2.5
 INITIAL_EASINESS_FACTOR = 2.5
-
-# SM-2 never lets EF drop below this — below ~1.3 the algorithm would
-# start scheduling reviews *more* often than the base interval, which
-# defeats the point of spacing things out.
 MIN_EASINESS_FACTOR = 1.3
 
-# Quality scale is 0-5 (classic SuperMemo scale):
-#   5 = perfect recall, effortless
-#   4 = correct, after some hesitation
-#   3 = correct, but it was a struggle to recall
-#   2 = incorrect, but the answer felt familiar
-#   1 = incorrect, remembered after seeing the answer
-#   0 = complete blackout, no recognition at all
-# Anything below QUALITY_PASS_THRESHOLD is treated as a failed
-# recall and resets the repetition streak.
+# Quality scale (0-5): < 3 resets the repetition streak.
 QUALITY_PASS_THRESHOLD = 3
 MIN_QUALITY = 0
 MAX_QUALITY = 5
@@ -75,14 +47,9 @@ def _validate_quality(quality: int) -> None:
 
 def calculate_easiness_factor(previous_ef: float, quality: int) -> float:
     """
-    Core SM-2 EF update formula:
+    Update SM-2 easiness factor:
 
-        EF' = EF + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
-
-    Intuition: a perfect answer (q=5) leaves EF unchanged (adds 0.1... wait,
-    actually adds +0.1 -- easy cards get *slightly* easier). A poor-but-passing
-    answer (q=3) pulls EF down noticeably. EF is then floored at 1.3 so it
-    never spirals into absurdly short intervals.
+        EF' = max(1.3, EF + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)))
     """
     _validate_quality(quality)
     ef = previous_ef + (0.1 - (5 - quality) * (0.08 + (5 - quality) * 0.02))
@@ -120,22 +87,8 @@ def calculate_next_review_date(interval_days: int, from_date: date = None) -> da
 
 def review(state: SM2State, quality: int, review_date: date = None) -> SM2Result:
     """
-    Score one review and return the updated scheduling state.
-
-    This is the single entry point Task 2/3 should call:
-
-        new_result = sm2_service.review(current_state, quality=4)
-        # persist new_result.new_state to RevisionSchedule
-        # append a RevisionHistory row for the audit trail
-
-    quality < QUALITY_PASS_THRESHOLD (i.e. 0, 1, or 2):
-        -> treated as a failed recall. Repetition streak resets to 0,
-           EF still updates (a bad answer still makes EF drop), and the
-           topic is scheduled to come back TOMORROW (interval = 1) so it
-           gets reinforced quickly rather than falling further behind.
-
-    quality >= QUALITY_PASS_THRESHOLD (3, 4, or 5):
-        -> repetition streak increments, interval grows per the SM-2 curve.
+    Score one review and return the updated SM-2 scheduling state.
+    Resets streak to 0 (interval=1d) when quality < QUALITY_PASS_THRESHOLD.
     """
     _validate_quality(quality)
     review_date = review_date or date.today()
@@ -163,18 +116,11 @@ def review(state: SM2State, quality: int, review_date: date = None) -> SM2Result
 def derive_quality_from_attempt(is_correct: bool, hints_used: int = 0, time_ms: int = None,
                                  expected_time_ms: int = None) -> int:
     """
-    Convenience helper to turn a quiz Attempt (correct/hints_used/time_ms —
-    see the Attempt entity in the PRD's data design) into a 0-5 SM-2 quality
-    score, since students never self-rate "how well did you recall this."
-
-    This is intentionally simple for now — Task 2 (Study Task Generator) is
-    where this gets wired into real Attempt records and can be tuned. Treat
-    this as a starting heuristic, not the final mapping:
-
-        wrong                          -> 1
-        correct, but needed hints      -> 3
-        correct, slower than expected  -> 4
-        correct, at/under expected time-> 5
+    Map quiz attempt performance to a 0-5 SM-2 quality score:
+        wrong                           -> 1
+        correct with hints              -> 3
+        correct slower than expected    -> 4
+        correct within expected time    -> 5
     """
     if not is_correct:
         return 1

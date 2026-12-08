@@ -11,9 +11,7 @@ from database.models import Document, KnowledgeChunk
 from app.services.embedding_service import get_embedding_service
 
 
-# ============================================================
 # LANGCHAIN + PGVECTOR RETRIEVER
-# ============================================================
 
 class StudentPGVectorRetriever(BaseRetriever):
     """
@@ -56,15 +54,11 @@ class StudentPGVectorRetriever(BaseRetriever):
         if not query or not query.strip():
             return []
 
-        # ----------------------------------------------------
         # Get embedding service
-        # ----------------------------------------------------
 
         embedding_service = get_embedding_service()
 
-        # ----------------------------------------------------
         # Convert query into embedding
-        # ----------------------------------------------------
 
         query_embedding = (
             embedding_service.generate_embedding(
@@ -72,9 +66,7 @@ class StudentPGVectorRetriever(BaseRetriever):
             )
         )
 
-        # ----------------------------------------------------
         # PostgreSQL + pgvector similarity search
-        # ----------------------------------------------------
 
         chunks = (
             self.db.query(KnowledgeChunk)
@@ -91,9 +83,7 @@ class StudentPGVectorRetriever(BaseRetriever):
             .all()
         )
 
-        # ----------------------------------------------------
         # Convert database records to LangChain Documents
-        # ----------------------------------------------------
 
         documents = []
 
@@ -120,9 +110,7 @@ class StudentPGVectorRetriever(BaseRetriever):
         return documents
 
 
-# ============================================================
 # CREATE STUDENT RETRIEVER
-# ============================================================
 
 def get_student_retriever(
     db: Session,
@@ -140,9 +128,7 @@ def get_student_retriever(
     )
 
 
-# ============================================================
 # RETRIEVE RELEVANT CHUNKS
-# ============================================================
 
 def retrieve_relevant_chunks(
     db: Session,
@@ -168,9 +154,7 @@ def retrieve_relevant_chunks(
     if not query or not query.strip():
         return []
 
-    # --------------------------------------------------------
     # Create LangChain retriever
-    # --------------------------------------------------------
 
     retriever = get_student_retriever(
         db=db,
@@ -178,9 +162,7 @@ def retrieve_relevant_chunks(
         top_k=top_k,
     )
 
-    # --------------------------------------------------------
     # LangChain retrieval
-    # --------------------------------------------------------
 
     documents = retriever.invoke(
         query.strip()
@@ -189,9 +171,7 @@ def retrieve_relevant_chunks(
     if not documents:
         return []
 
-    # --------------------------------------------------------
     # Get original database chunk IDs
-    # --------------------------------------------------------
 
     chunk_ids = []
 
@@ -209,13 +189,11 @@ def retrieve_relevant_chunks(
     if not chunk_ids:
         return []
 
-    # --------------------------------------------------------
     # Fetch original KnowledgeChunk objects
     #
     # routes.py expects:
     #
     # chunk.text_content
-    # --------------------------------------------------------
 
     chunks = (
         db.query(KnowledgeChunk)
@@ -226,9 +204,7 @@ def retrieve_relevant_chunks(
         .all()
     )
 
-    # --------------------------------------------------------
     # Preserve LangChain retrieval ranking
-    # --------------------------------------------------------
 
     chunk_map = {
         str(chunk.chunk_id): chunk

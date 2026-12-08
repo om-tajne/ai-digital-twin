@@ -437,8 +437,8 @@ const PDFUpload = () => {
                   onChange={(e) => handleFiles(e.target.files)}
                   disabled={uploading}
                 />
-                <div className="mb-2" style={{ fontSize: "2rem" }}>
-                  📄
+                <div className="mb-2 text-primary" style={{ fontSize: "2rem" }}>
+                  <i className="bi bi-file-earmark-pdf" />
                 </div>
                 <h5 className="fw-semibold text-dark">
                   {dragging
@@ -629,7 +629,7 @@ const PDFUpload = () => {
                   }}
                 >
                   <div className="d-flex align-items-center">
-                    <span className="fs-5 me-2">✅</span>
+                    <i className="bi bi-check-circle-fill fs-5 me-2" />
                     <div>{message}</div>
                   </div>
                   <div className="d-flex flex-wrap gap-2 mt-1">

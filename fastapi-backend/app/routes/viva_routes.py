@@ -38,9 +38,7 @@ from app.services.tts_service import get_tts_service
 logger = logging.getLogger(__name__)
 
 
-# ============================================================
 # ROUTER
-# ============================================================
 
 router = APIRouter(
     prefix="/viva",
@@ -48,24 +46,18 @@ router = APIRouter(
 )
 
 
-# ============================================================
 # IN-MEMORY VIVA SESSION STORE
-# ============================================================
 
 viva_sessions: Dict[str, Dict[str, Any]] = {}
 
 
-# ============================================================
 # CONSTANTS
-# ============================================================
 
 MAX_VIVA_MINUTES = 20
 MAX_QUESTIONS = 10
 
 
-# ============================================================
 # REQUEST MODELS
-# ============================================================
 
 class StartVivaRequest(BaseModel):
     student_id: str
@@ -127,9 +119,7 @@ class CompleteVivaRequest(BaseModel):
     exchanges: List[CompleteVivaExchangeItem] = []
 
 
-# ============================================================
 # CONTEXT / RAG
-# ============================================================
 
 def get_context(
     db: Session,
@@ -148,9 +138,7 @@ def get_context(
     if document_id and document_id not in selected_ids:
         selected_ids.append(document_id)
 
-    # --------------------------------------------------------
     # Selected PDFs
-    # --------------------------------------------------------
 
     if selected_ids:
 
@@ -207,9 +195,7 @@ def get_context(
                     if chunk.text_content
                 )
 
-    # --------------------------------------------------------
     # Topic fallback
-    # --------------------------------------------------------
 
     elif topic:
 
@@ -231,9 +217,7 @@ def get_context(
     return "\n".join(context_parts).strip()
 
 
-# ============================================================
 # PERSIST SESSION TO DB
-# ============================================================
 
 def persist_viva_session_to_db(session: Dict[str, Any], summary: Dict[str, Any]):
     if session.get("_persisted") or not session.get("exchanges"):
@@ -289,9 +273,7 @@ def persist_viva_session_to_db(session: Dict[str, Any], summary: Dict[str, Any])
     finally:
         db.close()
 
-# ============================================================
 # CREATE SESSION
-# ============================================================
 
 def create_session(
     student_id: str,
@@ -331,9 +313,7 @@ def create_session(
     return session
 
 
-# ============================================================
 # SESSION TIMEOUT
-# ============================================================
 
 def session_expired(session):
 
@@ -345,9 +325,7 @@ def session_expired(session):
     return elapsed >= MAX_VIVA_MINUTES * 60
 
 
-# ============================================================
 # SAFE WEBSOCKET SEND
-# ============================================================
 
 async def safe_send(
     websocket: WebSocket,
@@ -370,13 +348,11 @@ async def safe_send(
         return False
 
 
-# ============================================================
 # TTS HELPER
 # Attaches base64 examiner-voice audio to a question payload.
 # Soft-fails (adds tts_error instead of raising) so a missing
 # OPENAI_API_KEY never blocks the viva flow -- frontend falls
 # back to browser speechSynthesis when audio_base64 is absent.
-# ============================================================
 
 async def attach_tts(payload: Dict[str, Any], text: str) -> Dict[str, Any]:
 
@@ -400,13 +376,11 @@ async def attach_tts(payload: Dict[str, Any], text: str) -> Dict[str, Any]:
     return payload
 
 
-# ============================================================
 # SHARED ANSWER PROCESSING
 # Used by both the "answer"/"transcript" (typed) path and the
 # "audio" (Whisper) path so evaluation logic lives in one place.
 # Returns True if the caller's message loop should break
 # (session completed).
-# ============================================================
 
 async def process_student_answer(
     websocket: WebSocket,
@@ -613,9 +587,7 @@ async def process_student_answer(
     return False
 
 
-# ============================================================
 # START VIVA
-# ============================================================
 
 @router.post("/start")
 def start_viva(
@@ -624,14 +596,10 @@ def start_viva(
     db: Session = Depends(get_db),
 ):
 
-    # --------------------------------------------------------
     # Validate student UUID & ownership
-    # --------------------------------------------------------
     assert_student_access(db, current_student, payload.student_id)
 
-    # --------------------------------------------------------
     # Get RAG context
-    # --------------------------------------------------------
 
     context = get_context(
         db=db,
@@ -651,9 +619,7 @@ def start_viva(
             ),
         )
 
-    # --------------------------------------------------------
     # Create session
-    # --------------------------------------------------------
 
     session = create_session(
         student_id=payload.student_id,
@@ -662,9 +628,7 @@ def start_viva(
         topic=payload.topic,
     )
 
-    # --------------------------------------------------------
     # Generate first question
-    # --------------------------------------------------------
 
     viva_service = get_viva_service()
 
@@ -712,9 +676,7 @@ def start_viva(
     }
 
 
-# ============================================================
 # END VIVA
-# ============================================================
 
 @router.post("/end")
 def end_viva(
@@ -856,11 +818,9 @@ def _collect_doc_chunks(
     return out
 
 
-# ============================================================
 # EVALUATE SINGLE VIVA ANSWER (HTTP REST)
 # Used by the React VivaRoom UI so each spoken/typed answer
 # gets real, immediate AI/grounded grading and feedback.
-# ============================================================
 
 @router.post("/evaluate")
 def evaluate_viva_answer_endpoint(
@@ -970,9 +930,7 @@ async def evaluate_viva_batch_endpoint(
     }
 
 
-# ============================================================
 # COMPLETE & PERSIST VIVA SESSION (HTTP REST)
-# ============================================================
 
 @router.post("/complete")
 def complete_viva_session(
@@ -1016,9 +974,7 @@ def complete_viva_session(
     }
 
 
-# ============================================================
 # STUDENT VIVA STATS
-# ============================================================
 
 @router.get("/student/{student_id}/stats")
 def get_student_viva_stats(
@@ -1061,9 +1017,7 @@ def get_student_viva_stats(
     }
 
 
-# ============================================================
 # GET VIVA SESSION
-# ============================================================
 
 @router.get("/{session_id}")
 def get_viva_session(
@@ -1099,9 +1053,7 @@ def get_viva_session(
     }
 
 
-# ============================================================
 # WEBSOCKET
-# ============================================================
 
 @router.websocket("/ws/{session_id}")
 async def viva_websocket(
@@ -1110,9 +1062,7 @@ async def viva_websocket(
     token: Optional[str] = Query(None),
 ):
 
-    # --------------------------------------------------------
     # Validate session & JWT BEFORE accepting WebSocket
-    # --------------------------------------------------------
 
     session = viva_sessions.get(
         session_id
@@ -1147,15 +1097,11 @@ async def viva_websocket(
         await websocket.close(code=4003, reason="Forbidden: session belongs to another student")
         return
 
-    # --------------------------------------------------------
     # Accept connection
-    # --------------------------------------------------------
 
     await websocket.accept()
 
-    # --------------------------------------------------------
     # Handle reconnect
-    # --------------------------------------------------------
 
     old_websocket = session.get(
         "websocket"
@@ -1179,9 +1125,7 @@ async def viva_websocket(
         session_id,
     )
 
-    # --------------------------------------------------------
     # Connection confirmation
-    # --------------------------------------------------------
 
     await safe_send(
         websocket,
@@ -1193,10 +1137,8 @@ async def viva_websocket(
         },
     )
 
-    # --------------------------------------------------------
     # Send current question
     # Useful after reconnect
-    # --------------------------------------------------------
 
     if (
         session["status"] == "active"
@@ -1217,17 +1159,13 @@ async def viva_websocket(
 
         await safe_send(websocket, initial_payload)
 
-    # ========================================================
     # MESSAGE LOOP
-    # ========================================================
 
     try:
 
         while True:
 
-            # ------------------------------------------------
             # Timeout
-            # ------------------------------------------------
 
             if session_expired(session):
 
@@ -1265,9 +1203,7 @@ async def viva_websocket(
 
                 break
 
-            # ------------------------------------------------
             # Receive message
-            # ------------------------------------------------
 
             raw_message = (
                 await websocket.receive_text()
@@ -1275,9 +1211,7 @@ async def viva_websocket(
 
             session["last_activity"] = time.time()
 
-            # ------------------------------------------------
             # Parse JSON
-            # ------------------------------------------------
 
             try:
 
@@ -1319,9 +1253,7 @@ async def viva_websocket(
                 "type"
             )
 
-            # =================================================
             # PING
-            # =================================================
 
             if message_type == "ping":
 
@@ -1335,9 +1267,7 @@ async def viva_websocket(
 
                 continue
 
-            # =================================================
             # END SESSION (supports both "end" and "end_viva")
-            # =================================================
 
             if message_type in ("end", "end_viva"):
 
@@ -1432,9 +1362,7 @@ async def viva_websocket(
 
                 break
 
-            # =================================================
             # STUDENT ANSWER / TRANSCRIPT
-            # =================================================
 
             if message_type in (
                 "answer",
@@ -1475,9 +1403,7 @@ async def viva_websocket(
 
                 continue
 
-            # =================================================
             # AUDIO  (Whisper STT integration point)
-            # =================================================
 
             if message_type == "audio":
 
@@ -1590,9 +1516,7 @@ async def viva_websocket(
 
                 continue
 
-            # =================================================
             # UNKNOWN MESSAGE
-            # =================================================
 
             await safe_send(
                 websocket,
@@ -1606,9 +1530,7 @@ async def viva_websocket(
                 },
             )
 
-    # ========================================================
     # DISCONNECT
-    # ========================================================
 
     except WebSocketDisconnect:
 
@@ -1627,9 +1549,7 @@ async def viva_websocket(
                 session_id,
             )
 
-    # ========================================================
     # UNEXPECTED ERROR
-    # ========================================================
 
     except Exception as exc:
 
@@ -1656,9 +1576,7 @@ async def viva_websocket(
         except Exception:
             pass
 
-    # ========================================================
     # CLEANUP
-    # ========================================================
 
     finally:
 

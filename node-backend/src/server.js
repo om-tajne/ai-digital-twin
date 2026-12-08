@@ -5,5 +5,5 @@ const app = require('./app');
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
-  console.log(`🚀 Node.js backend server running on http://localhost:${PORT}`);
+  console.log(`Node.js backend running on http://localhost:${PORT}`);
 });

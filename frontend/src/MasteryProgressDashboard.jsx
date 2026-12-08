@@ -46,9 +46,7 @@ function stageNameOf(mastery) {
   return STAGES[stageIndexOf(value)];
 }
 
-/* ------------------------------------------------------------- */
 /* Growth Ring                                                   */
-/* ------------------------------------------------------------- */
 
 function GrowthRing({
   mastery,
@@ -130,9 +128,7 @@ function GrowthRing({
   );
 }
 
-/* ------------------------------------------------------------- */
 /* Sparkline                                                     */
-/* ------------------------------------------------------------- */
 
 function Sparkline({
   values = [],
@@ -222,9 +218,7 @@ function Sparkline({
   );
 }
 
-/* ------------------------------------------------------------- */
 /* Skill Card                                                    */
-/* ------------------------------------------------------------- */
 
 function SkillCard({
   skill,
@@ -276,9 +270,7 @@ function SkillCard({
   );
 }
 
-/* ------------------------------------------------------------- */
 /* Main Dashboard                                                */
-/* ------------------------------------------------------------- */
 
 export default function MasteryProgressDashboard() {
   const { user } = useContext(AuthContext);
@@ -297,9 +289,7 @@ export default function MasteryProgressDashboard() {
 
   const studentId = user?.student_id;
 
-  /* ----------------------------------------------------------- */
   /* Fetch real backend mastery                                  */
-  /* ----------------------------------------------------------- */
 
   useEffect(() => {
     let cancelled = false;
@@ -399,9 +389,7 @@ export default function MasteryProgressDashboard() {
     };
   }, [studentId]);
 
-  /* ----------------------------------------------------------- */
   /* Convert backend records into dashboard format               */
-  /* ----------------------------------------------------------- */
 
   const skills = useMemo(() => {
     return masteryRecords.map((record) => {
@@ -456,9 +444,7 @@ export default function MasteryProgressDashboard() {
     });
   }, [masteryRecords]);
 
-  /* ----------------------------------------------------------- */
   /* Group by subject                                            */
-  /* ----------------------------------------------------------- */
 
   const bySubject = useMemo(() => {
     const map = new Map();
@@ -477,9 +463,7 @@ export default function MasteryProgressDashboard() {
     return Array.from(map.values()).map((entry) => [entry.label, entry.items]);
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
   /* Overall mastery                                             */
-  /* ----------------------------------------------------------- */
 
   const overall = useMemo(() => {
     if (!skills.length) {
@@ -497,9 +481,7 @@ export default function MasteryProgressDashboard() {
     );
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
   /* Stage counts                                                */
-  /* ----------------------------------------------------------- */
 
   const stageCounts = useMemo(() => {
     const counts = [0, 0, 0, 0];
@@ -513,9 +495,7 @@ export default function MasteryProgressDashboard() {
     return counts;
   }, [skills]);
 
-  /* ----------------------------------------------------------- */
   /* Format date                                                 */
-  /* ----------------------------------------------------------- */
 
   function formatLastPracticed(date) {
     if (!date) {
@@ -531,9 +511,7 @@ export default function MasteryProgressDashboard() {
     return parsed.toLocaleString();
   }
 
-  /* ----------------------------------------------------------- */
   /* Loading                                                     */
-  /* ----------------------------------------------------------- */
 
   if (loading) {
     return (
@@ -545,9 +523,7 @@ export default function MasteryProgressDashboard() {
     );
   }
 
-  /* ----------------------------------------------------------- */
   /* Render                                                       */
-  /* ----------------------------------------------------------- */
 
   return (
     <div className="mpd-root">

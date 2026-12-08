@@ -7,9 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 
-# ============================================================
 # PROJECT ROOT
-# ============================================================
 
 sys.path.append(
     os.path.abspath(
@@ -18,9 +16,7 @@ sys.path.append(
 )
 
 
-# ============================================================
 # DATABASE
-# ============================================================
 
 from database.session import get_db, Base, engine
 
@@ -29,28 +25,20 @@ from database import models
 from database.schema import init_database
 
 
-# ============================================================
 # API ROUTES
-# ============================================================
 
 from app.api.routes import router as api_router
 
-# ============================================================
 # VIVA ROUTES
-# ============================================================
 
 from app.routes.viva_routes import router as viva_router
 
-# ============================================================
 # GUARDIAN ROUTES
-# ============================================================
 
 from app.routes.guardian_routes import router as guardian_router
 
 
-# ============================================================
 # FASTAPI APPLICATION
-# ============================================================
 
 app = FastAPI(
     title="AI Digital Twin API",
@@ -59,15 +47,13 @@ app = FastAPI(
 )
 
 
-# ============================================================
 # CREATE DATABASE TABLES
-# ============================================================
 
 try:
     init_database(engine, Base)
 except Exception as exc:
     print(
-        "\n❌ Cannot set up the database: "
+        "\nDatabase setup failed: "
         f"{str(exc).splitlines()[0]}\n"
         "   Is Postgres running? Start it with:  docker compose up -d postgres\n"
         "   and check DATABASE_URL in your .env file.\n"
@@ -75,9 +61,7 @@ except Exception as exc:
     raise
 
 
-# ============================================================
 # CORS
-# ============================================================
 
 app.add_middleware(
     CORSMiddleware,
@@ -88,9 +72,7 @@ app.add_middleware(
 )
 
 
-# ============================================================
 # API ROUTER
-# ============================================================
 
 app.include_router(
     api_router,
@@ -98,9 +80,7 @@ app.include_router(
 )
 
 
-# ============================================================
 # VIVA ROUTER
-# ============================================================
 
 app.include_router(
     viva_router,
@@ -108,9 +88,7 @@ app.include_router(
 )
 
 
-# ============================================================
 # GUARDIAN ROUTER
-# ============================================================
 
 app.include_router(
     guardian_router,
@@ -118,9 +96,7 @@ app.include_router(
 )
 
 
-# ============================================================
 # ROOT ENDPOINT
-# ============================================================
 
 @app.get("/")
 def read_root():
@@ -130,9 +106,7 @@ def read_root():
     }
 
 
-# ============================================================
 # HEALTH CHECK
-# ============================================================
 
 @app.get("/health")
 def health_check(

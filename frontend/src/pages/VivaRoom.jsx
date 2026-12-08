@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Card, Col, Form, Row, Spinner } from 'react-bootstrap'
-import { practiceQuestionBank } from '../data/mockData.js'
+import { practiceQuestionBank } from '../data/vivaFallbackQuestions.js'
 import { FASTAPI_URL } from '../config.js'
 import { AuthContext } from '../context/AuthContext.jsx'
 import VivaResultsView from '../components/VivaResultsView.jsx'

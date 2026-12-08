@@ -22,9 +22,7 @@ def get_struggle_input_data(
     No topic names or syllabus weights are hardcoded.
     """
 
-    # --------------------------------------------------------
     # Get student's mastery records
-    # --------------------------------------------------------
 
     mastery_records = (
         db.query(StudentMastery)
@@ -34,9 +32,7 @@ def get_struggle_input_data(
         .all()
     )
 
-    # --------------------------------------------------------
     # Get syllabus weights from database
-    # --------------------------------------------------------
 
     weight_rows = (
         db.query(SyllabusWeight)
@@ -52,23 +48,17 @@ def get_struggle_input_data(
         for row in weight_rows
     }
 
-    # --------------------------------------------------------
     # Current time
-    # --------------------------------------------------------
 
     now = datetime.now(timezone.utc)
 
     results = []
 
-    # --------------------------------------------------------
     # Build struggle input data
-    # --------------------------------------------------------
 
     for record in mastery_records:
 
-        # ----------------------------------------------
         # Dynamic syllabus weight
-        # ----------------------------------------------
 
         syllabus_weight = weight_lookup.get(
             (
@@ -78,9 +68,7 @@ def get_struggle_input_data(
             DEFAULT_SYLLABUS_WEIGHT
         )
 
-        # ----------------------------------------------
         # Last practice/update time
-        # ----------------------------------------------
 
         last_updated = getattr(
             record,
@@ -95,9 +83,7 @@ def get_struggle_input_data(
                 None
             )
 
-        # ----------------------------------------------
         # Days since practice
-        # ----------------------------------------------
 
         days_since_practice = None
 
@@ -118,9 +104,7 @@ def get_struggle_input_data(
                 days_since_practice
             )
 
-        # ----------------------------------------------
         # Add result
-        # ----------------------------------------------
 
         results.append(
             {

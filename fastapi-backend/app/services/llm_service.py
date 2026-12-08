@@ -34,9 +34,7 @@ class LLMService:
         if any(code in msg for code in ("503", "504", "429", "UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED")):
             self._cooldown_until = time.time() + 20.0
 
-    # ============================================================
     # INITIALIZE GEMINI
-    # ============================================================
 
     def _initialize_llm(self):
         if self.provider != "gemini":
@@ -107,9 +105,7 @@ class LLMService:
             )
             return None
 
-    # ============================================================
     # EXTRACT TEXT FROM GEMINI RESPONSE
-    # ============================================================
 
     def _extract_response_text(self, response) -> str:
         """
@@ -143,9 +139,7 @@ class LLMService:
 
         return str(content).strip()
 
-    # ============================================================
     # EXTRACT JSON ARRAY
-    # ============================================================
 
     def _extract_json_array(
         self,
@@ -242,9 +236,7 @@ class LLMService:
             logger.error(f"JSON object parsing failed: {e}")
             return None
 
-    # ============================================================
     # VALIDATE QUESTION
-    # ============================================================
 
     def _validate_question(
         self,
@@ -309,9 +301,7 @@ class LLMService:
 
         return True
 
-    # ============================================================
     # GENERATE TEST QUESTIONS
-    # ============================================================
 
     def generate_test_questions(
         self,
@@ -320,18 +310,14 @@ class LLMService:
         guidelines: Optional[str] = None,
     ) -> List[Dict]:
 
-        # --------------------------------------------------------
         # Safe question range
-        # --------------------------------------------------------
 
         num_questions = max(
             1,
             min(num_questions, 15)
         )
 
-        # --------------------------------------------------------
         # Validate context
-        # --------------------------------------------------------
 
         if not context_text:
             logger.error(
@@ -347,9 +333,7 @@ class LLMService:
             )
             return []
 
-        # --------------------------------------------------------
         # Limit context size for fast generation
-        # --------------------------------------------------------
 
         max_chars = min(10000, max(3200, num_questions * 800))
         if len(context_text) > max_chars:
@@ -359,9 +343,7 @@ class LLMService:
             )
             context_text = context_text[:max_chars]
 
-        # --------------------------------------------------------
         # Check Gemini
-        # --------------------------------------------------------
 
         if self.llm is None:
             logger.error(
@@ -369,9 +351,7 @@ class LLMService:
             )
             return []
 
-        # --------------------------------------------------------
         # Prompt
-        # --------------------------------------------------------
 
         guidelines_instruction = ""
         if guidelines and guidelines.strip():
@@ -452,9 +432,7 @@ STUDY MATERIAL:
 {context_text}
 """
 
-        # --------------------------------------------------------
         # Call Gemini
-        # --------------------------------------------------------
 
         try:
             logger.info(
@@ -469,9 +447,7 @@ STUDY MATERIAL:
                 "Gemini response received."
             )
 
-            # ----------------------------------------------------
             # Extract response text
-            # ----------------------------------------------------
 
             content = self._extract_response_text(
                 response
@@ -491,9 +467,7 @@ STUDY MATERIAL:
                 )
                 return []
 
-            # ----------------------------------------------------
             # Extract JSON
-            # ----------------------------------------------------
 
             questions = self._extract_json_array(
                 content
@@ -502,17 +476,13 @@ STUDY MATERIAL:
             if questions is None:
                 return []
 
-            # ----------------------------------------------------
             # Validate number of questions (tolerant to minor LLM count variations)
-            # ----------------------------------------------------
 
             if not questions:
                 logger.error("Gemini returned empty question list.")
                 return []
 
-            # ----------------------------------------------------
             # Validate each question
-            # ----------------------------------------------------
 
             valid_questions = []
 
@@ -562,9 +532,7 @@ STUDY MATERIAL:
                     cleaned_question
                 )
 
-            # ----------------------------------------------------
             # Remove duplicate questions
-            # ----------------------------------------------------
 
             unique_questions = []
             seen_questions = set()
@@ -588,9 +556,7 @@ STUDY MATERIAL:
 
             valid_questions = unique_questions
 
-            # ----------------------------------------------------
             # Final validation and count alignment
-            # ----------------------------------------------------
 
             if len(valid_questions) >= num_questions:
                 logger.info(
@@ -623,9 +589,7 @@ STUDY MATERIAL:
             return []
 
 
-    # ============================================================
     # GENERATE VIVA QUESTIONS
-    # ============================================================
 
     def generate_viva_questions(
         self,
@@ -744,9 +708,7 @@ STUDY MATERIAL:
             logger.error(f"Gemini viva question generation failed: {e}", exc_info=True)
             return []
 
-    # ============================================================
     # EVALUATE VIVA ANSWER
-    # ============================================================
 
     def evaluate_viva_answer(
         self,
@@ -829,9 +791,7 @@ The JSON must contain exactly these fields:
             logger.error(f"Error evaluating viva answer: {e}")
             raise
 
-    # ============================================================
     # GENERATE VIVA FOLLOW-UP
-    # ============================================================
 
     def generate_viva_follow_up(
         self,
@@ -873,9 +833,7 @@ The JSON must contain exactly this field:
             logger.error(f"Error generating viva follow-up: {e}")
             raise
 
-# ============================================================
 # SINGLETON
-# ============================================================
 
 _llm_service_instance = None
 

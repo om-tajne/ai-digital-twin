@@ -1208,7 +1208,6 @@ export default function TestPage() {
   }, [user?.student_id, user?.id, documentsReloadKey, searchParams])
 
   const initializeSession = async () => {
-    console.log('🔥 INITIALIZE SESSION CLICKED')
     setGenerationError('')
 
     const studentId = user?.student_id || user?.id

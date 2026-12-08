@@ -45,9 +45,9 @@ const initDbSchema = async () => {
       );
     `);
     isSchemaInitialized = true;
-    console.log('✅ PostgreSQL Database schema connected & verified (twin_db)');
+    console.log('PostgreSQL schema connected and verified (twin_db)');
   } catch (err) {
-    console.error('⚠️ Database schema verification notice:', err.message);
+    console.error('Database schema verification notice:', err.message);
   }
 };
 

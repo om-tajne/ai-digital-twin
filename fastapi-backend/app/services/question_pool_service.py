@@ -37,14 +37,10 @@ _PREWARM_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pool-p
 _IN_FLIGHT_FUTURES: Dict[str, Any] = {}
 _IN_FLIGHT_LOCK = threading.Lock()
 
-# ============================================================
 # CURATED HIGH-QUALITY QUESTION BANKS FOR UPLOADED NOTES
-# ============================================================
 
 CURATED_QUESTION_BANKS: Dict[str, List[Dict[str, Any]]] = {
-    # ------------------------------------------------------------
     # DAA / Algorithms
-    # ------------------------------------------------------------
     "daa": [
         {
             "topic": "Greedy Algorithms",
@@ -243,9 +239,7 @@ CURATED_QUESTION_BANKS: Dict[str, List[Dict[str, Any]]] = {
         }
     ],
 
-    # ------------------------------------------------------------
     # Operating Systems (`Operating-System-.pdf` / `os`)
-    # ------------------------------------------------------------
     "os": [
         {
             "topic": "Operating System Architecture",
@@ -444,9 +438,7 @@ CURATED_QUESTION_BANKS: Dict[str, List[Dict[str, Any]]] = {
         }
     ],
 
-    # ------------------------------------------------------------
     # Physics (`physics-notes-chapter1.pdf`)
-    # ------------------------------------------------------------
     "physics": [
         {
             "topic": "Mechanics",
@@ -645,9 +637,7 @@ CURATED_QUESTION_BANKS: Dict[str, List[Dict[str, Any]]] = {
         }
     ],
 
-    # ------------------------------------------------------------
     # Computer Science (`sample.pdf` / `Computer Science`)
-    # ------------------------------------------------------------
     "computer science": [
         {
             "topic": "Artificial Intelligence",

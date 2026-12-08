@@ -133,9 +133,7 @@ def _run_background_pdf_job(
         )
 
 
-# ============================================================
 # PASSWORD HELPERS
-# ============================================================
 
 def hash_password(password: str) -> str:
     """Secure password hashing using PBKDF2."""
@@ -179,9 +177,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-# ============================================================
 # REQUEST SCHEMAS
-# ============================================================
 
 class StudentCreate(BaseModel):
     email: str
@@ -545,9 +541,7 @@ def _cleanup_subject_data(
     _invalidate_struggles_cache(student_uuid)
 
 
-# ============================================================
 # LOGIN
-# ============================================================
 
 @router.post("/login")
 def login(
@@ -611,9 +605,7 @@ def login(
     }
 
 
-# ============================================================
 # STUDENT ENDPOINTS
-# ============================================================
 
 @router.get("/me")
 def get_me(
@@ -725,9 +717,7 @@ def create_student(
     }
 
 
-# ============================================================
 # MASTERY UPDATE
-# ============================================================
 
 @router.post("/mastery/update")
 def update_mastery(
@@ -770,9 +760,7 @@ def update_mastery(
     }
 
 
-# ============================================================
 # CREATE TEST
-# ============================================================
 
 @router.post("/tests")
 def create_test(
@@ -828,9 +816,7 @@ def create_test(
     }
 
 
-# ============================================================
 # GENERATE EMBEDDINGS
-# ============================================================
 
 @router.post("/embeddings/generate")
 def generate_embeddings(
@@ -874,9 +860,7 @@ def generate_embeddings(
     )
 
 
-# ============================================================
 # KNOWLEDGE CHUNKS
-# ============================================================
 
 @router.post("/chunks")
 def create_chunk(
@@ -964,13 +948,9 @@ def trigger_embedding(
     }
 
 
-# ============================================================
 # PDF UPLOAD
-# ============================================================
 
-# ============================================================
 # PDF UPLOAD
-# ============================================================
 
 @router.post("/upload-pdf")
 async def upload_pdf_file(
@@ -984,9 +964,7 @@ async def upload_pdf_file(
     Upload a PDF and queue it for asynchronous Celery (or background) processing.
     """
 
-    # --------------------------------------------------------
     # 1. Validate filename
-    # --------------------------------------------------------
 
     if not file.filename:
         raise HTTPException(
@@ -996,9 +974,7 @@ async def upload_pdf_file(
 
     safe_filename = Path(file.filename).name
 
-    # --------------------------------------------------------
     # 2. Validate PDF
-    # --------------------------------------------------------
 
     if not safe_filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -1006,9 +982,7 @@ async def upload_pdf_file(
             detail="Only PDF files are supported.",
         )
 
-    # --------------------------------------------------------
     # 3. Validate student ID & ownership
-    # --------------------------------------------------------
 
     if not student_id:
         raise HTTPException(
@@ -1031,9 +1005,7 @@ async def upload_pdf_file(
             detail="Not authorized to upload files for another student",
         )
 
-    # --------------------------------------------------------
     # 4. Validate subject
-    # --------------------------------------------------------
 
     if not subject or not subject.strip():
         raise HTTPException(
@@ -1043,9 +1015,7 @@ async def upload_pdf_file(
 
     subject = subject.strip()
 
-    # --------------------------------------------------------
     # 5. Read uploaded file
-    # --------------------------------------------------------
 
     file_bytes = await file.read()
 
@@ -1061,9 +1031,7 @@ async def upload_pdf_file(
             detail="This file is not a valid PDF (it may be corrupted or renamed from another format).",
         )
 
-    # --------------------------------------------------------
     # 6. Check student exists and verify duplicate filename
-    # --------------------------------------------------------
 
     db = SessionLocal()
 
@@ -1107,9 +1075,7 @@ async def upload_pdf_file(
     finally:
         db.close()
 
-    # --------------------------------------------------------
     # 7. Create temporary file
-    # --------------------------------------------------------
 
     temp_dir = os.getenv("UPLOAD_TEMP_DIR") or tempfile.gettempdir()
     os.makedirs(temp_dir, exist_ok=True)
@@ -1123,10 +1089,8 @@ async def upload_pdf_file(
         with open(temp_path, "wb") as temp_file:
             temp_file.write(file_bytes)
 
-        # ----------------------------------------------------
         # 8. Queue PDF asynchronously (Celery worker if running,
         #    otherwise non-blocking BackgroundTasks fallback)
-        # ----------------------------------------------------
         delay_fn = getattr(process_pdf_task, "delay", None)
         is_mocked_delay = delay_fn is not None and (
             hasattr(delay_fn, "assert_called")
@@ -1189,9 +1153,7 @@ async def upload_pdf_file(
             detail=f"Failed to queue PDF: {error}",
         )
 
-    # --------------------------------------------------------
     # 9. Return immediately so uploads never hold open long HTTP requests
-    # --------------------------------------------------------
 
     return {
         "status": "queued",
@@ -1283,9 +1245,7 @@ def get_pdf_task_status(
 
     raise HTTPException(status_code=404, detail="Task not found")
 
-# ============================================================
 # TEST SUBMISSION
-# ============================================================
 
 @router.post("/tests/{test_id}/submit")
 def submit_test(
@@ -1413,9 +1373,7 @@ def submit_test(
     }
 
 
-# ============================================================
 # DOCUMENTS
-# ============================================================
 
 @router.get("/documents/{student_id}")
 def get_documents(
@@ -1459,9 +1417,7 @@ def get_documents(
     }
 
 
-# ============================================================
 # STUDENT SUBJECTS (DROPDOWN & PERSISTENCE)
-# ============================================================
 
 @router.get("/subjects/{student_id}")
 def get_student_subjects(
@@ -1565,9 +1521,7 @@ def delete_student_subject(
         raise HTTPException(status_code=500, detail=f"Failed to delete subject: {error}")
 
 
-# ============================================================
 # DELETE DOCUMENT
-# ============================================================
 
 @router.delete("/documents/{document_id}")
 def delete_document(
@@ -1665,10 +1619,7 @@ def delete_document(
         )
 
 
-
-# ============================================================
 # STUDENT MASTERY
-# ============================================================
 
 @router.get("/mastery/{student_id}")
 def get_mastery(
@@ -1708,9 +1659,7 @@ def get_mastery(
     }
 
 
-# ============================================================
 # STUDENT STRUGGLES
-# ============================================================
 
 @router.get("/struggles/{student_id}")
 def get_student_struggles(
@@ -1805,9 +1754,7 @@ def get_student_struggles(
     return result
 
 
-# ============================================================
 # STUDENT TESTS
-# ============================================================
 
 @router.get("/tests/{student_id}")
 def get_tests(
@@ -1835,9 +1782,7 @@ def get_tests(
     }
 
 
-# ============================================================
 # VIVA QUESTION BANKS
-# ============================================================
 
 VIVA_QUESTION_BANKS = {
     "Physics": [
@@ -2347,9 +2292,7 @@ VIVA_QUESTION_BANKS = {
 }
 
 
-# ============================================================
 # VIVA ANSWER EVALUATION
-# ============================================================
 
 def evaluate_viva_student_answer(
     question_obj,
@@ -2470,9 +2413,7 @@ def evaluate_viva_student_answer(
     }
 
 
-# ============================================================
 # VIVA WEBSOCKET
-# ============================================================
 
 @router.websocket("/ws/viva")
 async def viva_websocket_endpoint(
@@ -2513,9 +2454,7 @@ async def viva_websocket_endpoint(
 
             event_type = data.get("event")
 
-            # ====================================================
             # START VIVA
-            # ====================================================
 
             if event_type == "start_viva":
 
@@ -2581,9 +2520,7 @@ async def viva_websocket_endpoint(
                     }
                 )
 
-            # ====================================================
             # SUBMIT ANSWER
-            # ====================================================
 
             elif event_type == "submit_answer":
 
@@ -2672,9 +2609,7 @@ async def viva_websocket_endpoint(
                         }
                     )
 
-            # ====================================================
             # NEXT QUESTION
-            # ====================================================
 
             elif event_type == "next_question":
 
@@ -2821,9 +2756,7 @@ async def viva_websocket_endpoint(
                         }
                     )
 
-            # ====================================================
             # END VIVA
-            # ====================================================
 
             elif event_type == "end_viva":
 
@@ -2908,13 +2841,11 @@ async def viva_websocket_endpoint(
             pass
 
 
-# ============================================================
 # GENERATE TEST
 # Supports:
 # 1. Explicit document selection
 # 2. RAG topic fallback
 # 3. General RAG fallback
-# ============================================================
 
 _GUIDELINE_STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "ask", "at", "based", "be", "by", "conceptual",
@@ -3063,9 +2994,7 @@ def generate_test(
             "questions": topic_fallback,
         }
 
-    # ========================================================
     # DOCUMENT IDS
-    # ========================================================
 
     document_ids = list(
         dict.fromkeys(
@@ -3081,9 +3010,7 @@ def generate_test(
             req.document_id
         )
 
-    # ========================================================
     # OPTION 1: EXPLICIT DOCUMENTS
-    # ========================================================
 
     if document_ids:
 
@@ -3151,10 +3078,8 @@ def generate_test(
         llm_ready = bool(getattr(llm, "llm", None))
         allow_curated_fallback = not (has_real_chunks and llm_ready)
 
-        # ----------------------------------------------------
         # FAST POOL CHECK (< 15ms): Serve immediately from pre-warmed / cached pools
         # (never let generic curated question banks override real uploaded PDF chunks)
-        # ----------------------------------------------------
         is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
         try:
             from app.services.question_pool_service import (
@@ -3227,9 +3152,7 @@ def generate_test(
                             f"\n[SOURCE DOCUMENT: {filename}]\n{valid_texts[idx]}"
                         )
 
-    # ========================================================
     # OPTION 2: TOPIC RAG
-    # ========================================================
 
     elif req.topic:
         from app.services.question_pool_service import (
@@ -3425,9 +3348,7 @@ def generate_test(
 
         context_parts.extend(retrieved_texts)
 
-    # ========================================================
     # OPTION 3: GENERAL RAG
-    # ========================================================
 
     else:
 
@@ -3462,9 +3383,7 @@ def generate_test(
                 ),
             )
 
-    # ========================================================
     # BUILD CONTEXT
-    # ========================================================
 
     context = " ".join(
         context_parts
@@ -3484,9 +3403,7 @@ def generate_test(
             ),
         )
 
-    # ========================================================
     # GENERATE QUESTIONS
-    # ========================================================
 
     is_viva_mode = (req.mode or "quiz").strip().lower() == "viva"
     effective_guidelines = req.guidelines
@@ -3687,9 +3604,7 @@ def generate_test(
     }
 
 
-# ============================================================
 # MASTERY HISTORY
-# ============================================================
 
 @router.get("/mastery-history/{student_id}")
 def get_mastery_history(
@@ -3757,9 +3672,7 @@ def get_mastery_history(
     }
 
 
-# ============================================================
 # STRUGGLE DATA
-# ============================================================
 
 @router.get("/struggle-data/{student_id}")
 def get_struggle_data(
@@ -3813,9 +3726,7 @@ from app.services.revision_service import (
 )
 
 
-# ============================================================
 # REVISION PLANNER
-# ============================================================
 
 def _serialize_revision_payload(value):
     """Ensure revision service responses (including ORM models, UUIDs, dates) serialize cleanly."""

@@ -56,7 +56,7 @@ const SignupForm = () => {
 
     const age = calculateAge(dateOfBirth);
 
-    // PRD Section 3.8: we do not onboard under-13
+    // Minimum supported student age is 13
     if (age < 13) {
       alert("Sorry, this platform currently supports students aged 13 and above.");
       return;

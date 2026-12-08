@@ -64,9 +64,7 @@ def student():
         db.close()
 
 
-# ------------------------------------------------------------------
 # POST /api/v1/mastery/update
-# ------------------------------------------------------------------
 
 def test_mastery_update_success_first_update(student):
     headers = _auth_headers(student)
@@ -146,9 +144,7 @@ def test_mastery_update_missing_field_returns_422(student):
     assert resp.status_code == 422
 
 
-# ------------------------------------------------------------------
 # GET /api/v1/mastery/{student_id}
-# ------------------------------------------------------------------
 
 def test_get_mastery_returns_created_record(student):
     headers = _auth_headers(student)
@@ -181,9 +177,7 @@ def test_get_mastery_empty_for_student_with_no_records(student):
     assert resp.json()["mastery"] == []
 
 
-# ------------------------------------------------------------------
 # GET /api/v1/mastery-history/{student_id}
-# ------------------------------------------------------------------
 
 def test_mastery_history_returns_snapshots_in_order(student):
     headers = _auth_headers(student)
@@ -206,9 +200,7 @@ def test_mastery_history_returns_snapshots_in_order(student):
     assert calc_entries[0]["mastery_score"] != calc_entries[1]["mastery_score"]
 
 
-# ------------------------------------------------------------------
 # POST /api/v1/tests/{test_id}/submit  (side effect: BKT mastery update)
-# ------------------------------------------------------------------
 
 def test_submit_test_updates_mastery(student):
     headers = _auth_headers(student)

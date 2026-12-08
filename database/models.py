@@ -25,9 +25,7 @@ from datetime import datetime, date
 from database.session import Base
 
 
-# ============================================================
 # STUDENT MODEL
-# ============================================================
 
 class Student(Base):
     __tablename__ = "students"
@@ -125,9 +123,7 @@ class Student(Base):
     )
 
 
-# ============================================================
 # KNOWLEDGE CHUNK MODEL
-# ============================================================
 
 class KnowledgeChunk(Base):
     __tablename__ = "knowledge_chunks"
@@ -185,9 +181,7 @@ class KnowledgeChunk(Base):
     )
 
 
-# ============================================================
 # STUDENT MASTERY MODEL
-# ============================================================
 
 class StudentMastery(Base):
     __tablename__ = "student_mastery"
@@ -258,9 +252,7 @@ class StudentMastery(Base):
     )
 
 
-# ============================================================
 # MASTERY SNAPSHOT MODEL
-# ============================================================
 
 class MasterySnapshot(Base):
     __tablename__ = "mastery_snapshots"
@@ -326,9 +318,7 @@ class MasterySnapshot(Base):
     )
 
 
-# ============================================================
 # SYLLABUS WEIGHT MODEL
-# ============================================================
 
 class SyllabusWeight(Base):
     __tablename__ = "syllabus_weights"
@@ -389,9 +379,7 @@ class SyllabusWeight(Base):
     )
 
 
-# ============================================================
 # TEST MODEL
-# ============================================================
 
 class Test(Base):
     __tablename__ = "tests"
@@ -438,9 +426,7 @@ class Test(Base):
     )
 
 
-# ============================================================
 # TEST QUESTION MODEL
-# ============================================================
 
 class TestQuestion(Base):
     __tablename__ = "test_questions"
@@ -486,9 +472,7 @@ class TestQuestion(Base):
     )
 
 
-# ============================================================
 # DOCUMENT MODEL
-# ============================================================
 
 class Document(Base):
     __tablename__ = "documents"
@@ -536,9 +520,7 @@ class Document(Base):
     )
 
 
-# ============================================================
 # STUDENT MASTERY HISTORY MODEL
-# ============================================================
 
 class StudentMasteryHistory(Base):
     __tablename__ = "student_mastery_history"
@@ -606,9 +588,7 @@ class StudentMasteryHistory(Base):
         "StudentMastery"
     )
 
-    # ============================================================
 # REVISION SCHEDULE MODELS
-# ============================================================
 
 class RevisionSchedule(Base):
     """Current SM-2 scheduling state for one (student, subject, topic)."""
@@ -721,11 +701,7 @@ class StudentRevisionSettings(Base):
     )
 
 
-
-
-# ============================================================
 # PAYMENT MODEL
-# ============================================================
 
 class Payment(Base):
     __tablename__ = "payments"
@@ -755,9 +731,7 @@ class Payment(Base):
     student = relationship("Student", backref="payments")
 
 
-# ============================================================
 # GUARDIAN MODEL
-# ============================================================
 
 class Guardian(Base):
     __tablename__ = "guardians"
@@ -789,9 +763,7 @@ class Guardian(Base):
         server_default=func.now()
     )
 
-    # ============================================================
 # VIVA SESSION MODEL
-# ============================================================
 
 class VivaSession(Base):
     __tablename__ = "viva_sessions"
@@ -859,9 +831,7 @@ class VivaSession(Base):
     )
 
 
-# ============================================================
 # VIVA EXCHANGE MODEL
-# ============================================================
 
 class VivaExchange(Base):
     __tablename__ = "viva_exchanges"
@@ -919,9 +889,7 @@ class VivaExchange(Base):
     )
 
 
-# ============================================================
 # STUDENT SUBJECT MODEL
-# ============================================================
 
 class StudentSubject(Base):
     __tablename__ = "student_subjects"

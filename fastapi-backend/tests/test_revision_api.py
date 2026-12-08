@@ -113,9 +113,7 @@ def _create_schedule(db, student_id, **overrides):
     return schedule
 
 
-# ------------------------------------------------------------------
 # GET /api/v1/revision/{student_id}/plan
-# ------------------------------------------------------------------
 
 def test_revision_plan_returns_expected_shape_for_new_student(student):
     resp = client.get(f"{API}/revision/{student}/plan", headers=_auth_headers(student))
@@ -136,9 +134,7 @@ def test_revision_plan_returns_expected_shape_for_new_student(student):
     assert body["max_daily_minutes"] == 60  # default from get_or_create_settings
 
 
-# ------------------------------------------------------------------
 # POST /api/v1/revision/{student_id}/settings
-# ------------------------------------------------------------------
 
 def test_update_revision_settings_success(student):
     resp = client.post(
@@ -187,9 +183,7 @@ def test_update_revision_settings_clamps_high(student):
     assert settings.max_daily_minutes == 240  # clamped to the ceiling
 
 
-# ------------------------------------------------------------------
 # POST /api/v1/revision/{student_id}/review
-# ------------------------------------------------------------------
 
 def test_review_schedule_success_updates_sm2_fields(student):
     db = SessionLocal()
@@ -263,9 +257,7 @@ def test_review_invalid_schedule_id_returns_404(student):
     assert resp.status_code == 404
 
 
-# ============================================================
 # Regression: duplicate topics used to crash the plan (HTTP 500)
-# ============================================================
 
 def _add_mastery(db, student_id, subject, topic, score):
     db.add(StudentMastery(

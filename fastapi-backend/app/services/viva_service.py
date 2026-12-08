@@ -146,9 +146,7 @@ class VivaService:
     def __init__(self):
         self.llm = get_llm_service()
 
-    # ---------------------------------------------------------
     # Generate opening / next question
-    # ---------------------------------------------------------
 
     def generate_question(
         self,
@@ -244,9 +242,7 @@ class VivaService:
             "type": "opening",
         }
 
-    # ---------------------------------------------------------
     # Evaluate answer
-    # ---------------------------------------------------------
 
     def evaluate_answer(
         self,
@@ -277,9 +273,7 @@ class VivaService:
                 "missing_concepts": [],
             }
 
-        # -----------------------------------------------------
         # Try LLM evaluation first
-        # -----------------------------------------------------
 
         evaluator = getattr(self.llm, "evaluate_viva_answer", None)
 
@@ -308,9 +302,7 @@ class VivaService:
             except Exception as exc:
                 logger.exception("LLM viva evaluation failed: %s", exc)
 
-        # -----------------------------------------------------
         # Grounded fallback evaluation (no LLM / offline)
-        # -----------------------------------------------------
 
         return self._fallback_evaluate(
             context=context,
@@ -459,9 +451,7 @@ class VivaService:
             "missing_concepts": missing_top,
         }
 
-    # ---------------------------------------------------------
     # Normalize LLM response
-    # ---------------------------------------------------------
 
     def _normalize_evaluation(
         self,
@@ -512,9 +502,7 @@ class VivaService:
             "missing_concepts": _clean_list(result.get("missing_concepts")),
         }
 
-    # ---------------------------------------------------------
     # Fallback feedback
-    # ---------------------------------------------------------
 
     def _fallback_feedback(
         self,
@@ -538,9 +526,7 @@ class VivaService:
             "study material and expected answer below."
         )
 
-    # ---------------------------------------------------------
     # Final summary
-    # ---------------------------------------------------------
 
     def generate_summary(
         self,

@@ -9,9 +9,7 @@ from database.models import StudentMastery, SyllabusWeight
 DEFAULT_SYLLABUS_WEIGHT = 1.0
 
 
-# ============================================================
 # TIME DECAY
-# ============================================================
 
 def calculate_time_decay(last_practiced_at):
     """
@@ -59,9 +57,7 @@ def calculate_time_decay(last_practiced_at):
     return round(decay, 4)
 
 
-# ============================================================
 # STRUGGLE SCORE
-# ============================================================
 
 def calculate_struggle_score(
     mastery,
@@ -100,9 +96,7 @@ def calculate_struggle_score(
     return round(score, 4)
 
 
-# ============================================================
 # TOP STRUGGLES
-# ============================================================
 
 MASTERY_EXCLUDE_THRESHOLD = 0.85
 
@@ -124,9 +118,7 @@ def get_top_struggles(
     from the SyllabusWeight database table.
     """
 
-    # --------------------------------------------------------
     # Load syllabus weights from database
-    # --------------------------------------------------------
 
     weight_records = (
         db.query(SyllabusWeight)
@@ -147,9 +139,7 @@ def get_top_struggles(
         for row in weight_records
     }
 
-    # --------------------------------------------------------
     # Get student's mastery records
-    # --------------------------------------------------------
 
     records = (
         db.query(StudentMastery)
@@ -166,9 +156,7 @@ def get_top_struggles(
         if not include_archived and bool(getattr(record, "is_archived", False)):
             continue
 
-        # ----------------------------------------------------
         # Mastery
-        # ----------------------------------------------------
 
         mastery = record.mastery_score or 0.0
 
@@ -185,9 +173,7 @@ def get_top_struggles(
             if total_q > 0 and correct_q >= total_q:
                 continue
 
-        # ----------------------------------------------------
         # Syllabus Weight
-        # ----------------------------------------------------
 
         syllabus_weight = weight_lookup.get(
             (
@@ -197,9 +183,7 @@ def get_top_struggles(
             DEFAULT_SYLLABUS_WEIGHT
         )
 
-        # ----------------------------------------------------
         # Last Practice Time
-        # ----------------------------------------------------
 
         last_practiced_at = getattr(
             record,
@@ -214,17 +198,13 @@ def get_top_struggles(
                 None,
             )
 
-        # ----------------------------------------------------
         # Time Decay
-        # ----------------------------------------------------
 
         time_decay = calculate_time_decay(
             last_practiced_at
         )
 
-        # ----------------------------------------------------
         # Struggle Score
-        # ----------------------------------------------------
 
         struggle_score = calculate_struggle_score(
             mastery=mastery,
@@ -250,17 +230,13 @@ def get_top_struggles(
             }
         )
 
-    # --------------------------------------------------------
     # Rank by highest struggle score
-    # --------------------------------------------------------
 
     struggles.sort(
         key=lambda item: item["struggle_score"],
         reverse=True,
     )
 
-    # --------------------------------------------------------
     # Return Top N
-    # --------------------------------------------------------
 
     return struggles[:top_n]

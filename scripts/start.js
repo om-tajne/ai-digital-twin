@@ -15,8 +15,8 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const isWin = process.platform === 'win32';
-const log = (m) => console.log(`\n▶ ${m}`);
-const fail = (m) => { console.error(`\n❌ ${m}\n`); process.exit(1); };
+const log = (m) => console.log(`\n> ${m}`);
+const fail = (m) => { console.error(`\nError: ${m}\n`); process.exit(1); };
 
 function run(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { cwd: root, stdio: 'inherit', shell: isWin, ...opts });
@@ -25,7 +25,7 @@ function quiet(cmd, args) {
   return spawnSync(cmd, args, { cwd: root, stdio: 'ignore', shell: isWin });
 }
 
-// 1. .env ----------------------------------------------------------------
+// 1. .env
 const envFile = path.join(root, '.env');
 if (!fs.existsSync(envFile)) {
   fs.copyFileSync(path.join(root, '.env.example'), envFile);
@@ -33,10 +33,10 @@ if (!fs.existsSync(envFile)) {
 }
 const envText = fs.readFileSync(envFile, 'utf8');
 if (/^GEMINI_API_KEY=(your_gemini_api_key_here)?\s*$/m.test(envText)) {
-  console.warn('\n⚠️  GEMINI_API_KEY is not set in .env - quiz generation and viva need it.\n   Get a key at https://aistudio.google.com/apikey and restart.\n');
+  console.warn('\nWarning: GEMINI_API_KEY is not set in .env - quiz generation and viva need it.\n   Get a key at https://aistudio.google.com/apikey and restart.\n');
 }
 
-// 2. Dependencies ----------------------------------------------------------
+// 2. Dependencies
 for (const dir of ['node-backend', 'frontend']) {
   if (!fs.existsSync(path.join(root, dir, 'node_modules'))) {
     log(`Installing ${dir} dependencies...`);
@@ -53,7 +53,7 @@ if (quiet(python, ['-c', 'import fastapi, celery, sqlalchemy, pgvector, pdfplumb
   }
 }
 
-// 3. Database + Redis ----------------------------------------------------------
+// 3. Database + Redis
 if (process.env.SKIP_DOCKER === '1') {
   log('SKIP_DOCKER=1 - using the Postgres/Redis from your .env');
 } else {
@@ -65,7 +65,7 @@ if (process.env.SKIP_DOCKER === '1') {
   if (up.status !== 0) fail('Could not start the database containers. Is Docker Desktop running?');
 }
 
-// 4. Services ---------------------------------------------------------------------
+// 4. Services
 log('Starting Node API (:5000), FastAPI (:8000), Celery worker and Frontend (:5173)...');
 console.log('   Open http://localhost:5173 when the FRONTEND line says "ready".\n');
 const q = (s) => `"${s}"`;

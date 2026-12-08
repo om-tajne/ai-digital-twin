@@ -9,12 +9,10 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
     key_secret: process.env.RAZORPAY_KEY_SECRET,
   });
 } else {
-  console.warn('⚠️ Razorpay keys are missing. Payment features will not work.');
+  console.warn('Razorpay keys not configured; payment endpoints are disabled.');
 }
 
-// ============================================================
 // CREATE RAZORPAY ORDER
-// ============================================================
 const createOrder = async (req, res) => {
   try {
     const requestedStudentId = req.body.student_id || req.user?.student_id;
@@ -126,9 +124,7 @@ const createOrder = async (req, res) => {
 };
 
 
-// ============================================================
 // VERIFY RAZORPAY PAYMENT
-// ============================================================
 const verifyPayment = async (req, res) => {
   try {
     const {
@@ -236,9 +232,7 @@ const verifyPayment = async (req, res) => {
 };
 
 
-// ============================================================
 // RAZORPAY WEBHOOK HANDLER
-// ============================================================
 const handleWebhook = async (req, res) => {
   try {
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;

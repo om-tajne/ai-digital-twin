@@ -48,7 +48,7 @@ export default function PdfSubmissionUpload({
   const dragCounter = useRef(0);
   const inputRef = useRef(null);
 
-  // ---- REAL UPLOAD & BACKGROUND TASK POLLING ----------------------------
+  // ---- REAL UPLOAD & BACKGROUND TASK POLLING
   useEffect(() => {
     const pending = items.filter((it) => it.status === "uploading" && !it.startedUpload);
     if (pending.length === 0) return;
@@ -112,7 +112,6 @@ export default function PdfSubmissionUpload({
       }
     });
   }, [items]);
-  // ----------------------------------------------------------------------
 
   useEffect(() => {
     if (onFilesReady) {
