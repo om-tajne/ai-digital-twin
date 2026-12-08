@@ -103,6 +103,13 @@ class Student(Base):
         cascade="all, delete-orphan"
     )
 
+    # Student's saved subjects
+    subjects = relationship(
+        "StudentSubject",
+        back_populates="student",
+        cascade="all, delete-orphan"
+    )
+
     # Student's mastery records
     mastery_records = relationship(
         "StudentMastery",
@@ -225,6 +232,12 @@ class StudentMastery(Base):
     mastery_score = Column(
         Float,
         default=0.0,
+        nullable=False
+    )
+
+    is_archived = Column(
+        Boolean,
+        default=False,
         nullable=False
     )
 
@@ -903,4 +916,43 @@ class VivaExchange(Base):
     session = relationship(
         "VivaSession",
         back_populates="exchanges"
+    )
+
+
+# ============================================================
+# STUDENT SUBJECT MODEL
+# ============================================================
+
+class StudentSubject(Base):
+    __tablename__ = "student_subjects"
+
+    subject_id = Column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    student_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "students.student_id",
+            ondelete="CASCADE"
+        ),
+        nullable=False,
+        index=True
+    )
+
+    name = Column(
+        String(100),
+        nullable=False
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now()
+    )
+
+    student = relationship(
+        "Student",
+        back_populates="subjects"
     )

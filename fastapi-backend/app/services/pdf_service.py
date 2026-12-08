@@ -1,8 +1,11 @@
 import io
 import logging
 import os
+import threading
 from typing import List
 import pdfplumber
+
+_PDFIUM_LOCK = threading.Lock()
 
 try:
     from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -65,20 +68,21 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> str:
     # 1. Primary fast extraction with pypdfium2 (Chrome PDFium engine)
     try:
         import pypdfium2 as pdfium
-        pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
-        pdfium_texts = []
-        try:
-            for i, page in enumerate(pdf_doc):
-                text_page = page.get_textpage()
-                try:
-                    page_text = (text_page.get_text_range() or "").strip()
-                    if page_text:
-                        pdfium_texts.append(f"--- Page {i + 1} ---\n{page_text}")
-                finally:
-                    text_page.close()
-                    page.close()
-        finally:
-            pdf_doc.close()
+        with _PDFIUM_LOCK:
+            pdf_doc = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
+            pdfium_texts = []
+            try:
+                for i, page in enumerate(pdf_doc):
+                    text_page = page.get_textpage()
+                    try:
+                        page_text = (text_page.get_text_range() or "").strip()
+                        if page_text:
+                            pdfium_texts.append(f"--- Page {i + 1} ---\n{page_text}")
+                    finally:
+                        text_page.close()
+                        page.close()
+            finally:
+                pdf_doc.close()
         full_text = "\n\n".join(pdfium_texts).strip()
         if full_text:
             logger.info(f"pypdfium2 successfully extracted {len(full_text)} characters")

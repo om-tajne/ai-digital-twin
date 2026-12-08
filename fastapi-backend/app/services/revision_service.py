@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database.models import (
@@ -11,7 +12,10 @@ from database.models import (
 )
 
 from app.services.sm2_service import SM2State, review as sm2_review
-from app.services.struggle_service import get_top_struggles
+from app.services.struggle_service import (
+    MASTERY_EXCLUDE_THRESHOLD,
+    get_top_struggles,
+)
 
 
 # ============================================================
@@ -50,10 +54,10 @@ def determine_priority(
     Assign priority level to a revision topic.
     """
 
-    if struggle_score >= 1.0 or is_overdue:
+    if struggle_score >= 0.75 or is_overdue:
         return "HIGH"
 
-    elif struggle_score >= 0.5:
+    elif struggle_score >= 0.45:
         return "MEDIUM"
 
     else:
@@ -126,54 +130,178 @@ def get_or_create_settings(
 # SYNC STRUGGLES TO REVISION SCHEDULE
 # ============================================================
 
+def _normalize_topic_key(subject: str, topic: str) -> tuple[str, str]:
+    subj = " ".join(str(subject or "").split()) or "General"
+    top = " ".join(str(topic or "").split())
+    return (subj.lower(), top.lower())
+
+
+def _is_active_struggle_record(record) -> bool:
+    if bool(getattr(record, "is_archived", False)):
+        return False
+    score = max(0.0, min(1.0, float(getattr(record, "mastery_score", 0.0) or 0.0)))
+    if score >= MASTERY_EXCLUDE_THRESHOLD:
+        return False
+    total_q = int(getattr(record, "total_questions", 0) or 0)
+    correct_q = int(getattr(record, "correct_answers", 0) or 0)
+    if total_q > 0 and correct_q >= total_q:
+        return False
+    return True
+
+
+def _complete_mastered_schedule_row(
+    row: RevisionSchedule,
+    mastery_score: float,
+    today: date,
+) -> bool:
+    """Clear a pending or still-hard Study Planner card once its topic is mastered."""
+    score = max(0.0, min(1.0, float(mastery_score or 0.0)))
+    new_struggle = round(max(0.0, 1.0 - score), 4)
+    was_pending = getattr(row, "status", None) != "COMPLETED"
+    was_still_hard = (
+        getattr(row, "status", None) == "COMPLETED"
+        and int(getattr(row, "repetition_number", 0) or 0) == 0
+        and getattr(row, "last_reviewed_at", None) is not None
+    )
+    if not was_pending and not was_still_hard:
+        return False
+
+    row.status = "COMPLETED"
+    row.struggle_score = new_struggle
+    if row.next_review_date and row.next_review_date > today:
+        row.next_review_date = today
+    if was_still_hard:
+        row.last_reviewed_at = None
+        row.repetition_number = 1
+    return True
+
+
+def complete_mastered_revision_tasks(
+    db: Session,
+    student_id,
+    subject: str,
+    topic: str,
+    mastery_score: float,
+) -> int:
+    """Mark any pending/retry Study Planner cards for a newly mastered topic as COMPLETED."""
+    if float(mastery_score or 0.0) < MASTERY_EXCLUDE_THRESHOLD:
+        return 0
+
+    target_key = _normalize_topic_key(subject, topic)
+    if not target_key[1]:
+        return 0
+
+    today = date.today()
+    rows = (
+        db.query(RevisionSchedule)
+        .filter(RevisionSchedule.student_id == student_id)
+        .all()
+        or []
+    )
+    updated = 0
+    for row in rows:
+        if (
+            _normalize_topic_key(
+                getattr(row, "subject", "General"),
+                getattr(row, "topic", ""),
+            )
+            != target_key
+        ):
+            continue
+        if _complete_mastered_schedule_row(row, mastery_score, today):
+            updated += 1
+    return updated
+
+
+def _select_subject_balanced_struggles(struggles: list, max_total: int = 20) -> list:
+    """Pick top struggles round-robin across subjects so one subject doesn't starve others."""
+    if not struggles:
+        return []
+    buckets = {}
+    for item in struggles:
+        subj = " ".join(str(item.get("subject") or "General").split()).lower() or "general"
+        buckets.setdefault(subj, []).append(item)
+    for items in buckets.values():
+        items.sort(key=lambda it: float(it.get("struggle_score", 0.0)), reverse=True)
+
+    ordered_subjects = sorted(
+        buckets.keys(),
+        key=lambda k: float(buckets[k][0].get("struggle_score", 0.0)),
+        reverse=True,
+    )
+
+    selected = []
+    idx = 0
+    while len(selected) < max_total:
+        added_in_round = False
+        for subj in ordered_subjects:
+            items = buckets[subj]
+            if idx < len(items):
+                selected.append(items[idx])
+                added_in_round = True
+                if len(selected) >= max_total:
+                    break
+        if not added_in_round:
+            break
+        idx += 1
+    return selected
+
+
 def sync_struggles_to_revision_schedule(
     db: Session,
     student_id: str,
 ):
     """
     Fetch weak/struggling topics from the Struggle Predictor
-    and synchronize them with RevisionSchedule.
+    and synchronize them with RevisionSchedule across active subjects.
     """
 
     today = date.today()
 
     # --------------------------------------------------------
-    # Get struggling topics
+    # Get struggling topics (balanced across active subjects)
     # --------------------------------------------------------
 
-    struggles = get_top_struggles(
-        db,
-        student_id,
-        top_n=20,
+    struggles = _select_subject_balanced_struggles(
+        get_top_struggles(
+            db,
+            student_id,
+            top_n=60,
+        ),
+        max_total=20,
+    )
+
+    mastery_records = (
+        db.query(StudentMastery)
+        .filter(
+            StudentMastery.student_id == student_id
+        )
+        .all()
+        or []
     )
 
     # --------------------------------------------------------
-    # Fallback to StudentMastery
+    # Fallback to active non-archived, unmastered StudentMastery
     # --------------------------------------------------------
 
     if not struggles:
 
-        mastery_records = (
-            db.query(StudentMastery)
-            .filter(
-                StudentMastery.student_id == student_id
-            )
-            .all()
-        )
-
+        raw_fallback = []
         for record in mastery_records:
-
-            struggles.append(
+            if not _is_active_struggle_record(record):
+                continue
+            raw_fallback.append(
                 {
                     "topic": record.topic,
                     "subject": record.subject,
                     "struggle_score": round(
-                        1.0 - record.mastery_score,
+                        1.0 - float(record.mastery_score or 0.0),
                         4,
                     ),
                     "syllabus_weight": 1.0,
                 }
             )
+        struggles = _select_subject_balanced_struggles(raw_fallback, max_total=20)
 
     # --------------------------------------------------------
     # Normalise + de-duplicate struggles
@@ -297,6 +425,27 @@ def sync_struggles_to_revision_schedule(
             if existing.next_review_date <= today:
                 existing.status = "PENDING"
 
+    # Auto-complete any already-pending or still-hard cards whose topic has since crossed
+    # mastery threshold (>= 0.85) or been archived so Study Planner clears with Top Struggles.
+    mastery_by_key = {}
+    for rec in mastery_records:
+        m_key = _normalize_topic_key(
+            getattr(rec, "subject", "General"),
+            getattr(rec, "topic", ""),
+        )
+        if m_key[1] and m_key not in mastery_by_key:
+            mastery_by_key[m_key] = rec
+
+    for key, row in existing_by_key.items():
+        if key in unique_items:
+            continue
+        mastery_rec = mastery_by_key.get(key)
+        if not mastery_rec:
+            continue
+        m_score = float(getattr(mastery_rec, "mastery_score", 0.0) or 0.0)
+        if bool(getattr(mastery_rec, "is_archived", False)) or m_score >= MASTERY_EXCLUDE_THRESHOLD:
+            _complete_mastered_schedule_row(row, m_score, today)
+
     db.commit()
 
 
@@ -350,7 +499,37 @@ def balance_workload(
 
     daily_workload = {}
 
+    # Group tasks by due date and round-robin across subjects so daily capacity
+    # is shared fairly instead of crowding Today with one subject.
+    by_due_date = {}
     for task in pending_tasks:
+        curr_date = max(today, task.next_review_date)
+        by_due_date.setdefault(curr_date, []).append(task)
+
+    ordered_pending = []
+    for curr_date in sorted(by_due_date.keys()):
+        day_group = by_due_date[curr_date]
+        subj_buckets = {}
+        for t in day_group:
+            skey = " ".join(str(getattr(t, "subject", None) or "General").split()).lower() or "general"
+            subj_buckets.setdefault(skey, []).append(t)
+        subj_order = sorted(
+            subj_buckets.keys(),
+            key=lambda sk: float(getattr(subj_buckets[sk][0], "struggle_score", 0.0) or 0.0),
+            reverse=True,
+        )
+        i = 0
+        while True:
+            pushed = False
+            for sk in subj_order:
+                if i < len(subj_buckets[sk]):
+                    ordered_pending.append(subj_buckets[sk][i])
+                    pushed = True
+            if not pushed:
+                break
+            i += 1
+
+    for task in ordered_pending:
 
         # Move overdue tasks to today
         curr_date = max(
@@ -637,14 +816,30 @@ def record_topic_review(
     # Update StudentMastery
     # --------------------------------------------------------
 
-    mastery = (
-        db.query(StudentMastery)
-        .filter(
-            StudentMastery.student_id == student_id,
-            StudentMastery.topic == schedule.topic,
+    subj_clean = " ".join(str(schedule.subject or "").split()).lower()
+    topic_clean = " ".join(str(schedule.topic or "").split()).lower()
+
+    mastery = None
+    if subj_clean:
+        mastery = (
+            db.query(StudentMastery)
+            .filter(
+                StudentMastery.student_id == student_id,
+                func.lower(func.trim(StudentMastery.subject)) == subj_clean,
+                func.lower(func.trim(StudentMastery.topic)) == topic_clean,
+            )
+            .first()
         )
-        .first()
-    )
+
+    if mastery is None:
+        mastery = (
+            db.query(StudentMastery)
+            .filter(
+                StudentMastery.student_id == student_id,
+                func.lower(func.trim(StudentMastery.topic)) == topic_clean,
+            )
+            .first()
+        )
 
     if mastery:
 

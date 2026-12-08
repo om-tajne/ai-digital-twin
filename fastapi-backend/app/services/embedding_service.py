@@ -10,7 +10,7 @@ from langchain_core.embeddings import Embeddings
 logger = logging.getLogger(__name__)
 
 TARGET_VECTOR_DIM = 1536
-_EMBEDDING_BATCH_TIMEOUT_SEC = float(os.getenv("EMBEDDING_BATCH_TIMEOUT_SEC", "6.0"))
+_EMBEDDING_BATCH_TIMEOUT_SEC = float(os.getenv("EMBEDDING_BATCH_TIMEOUT_SEC", "2.0"))
 
 
 class FallbackEmbeddings(Embeddings):
@@ -141,6 +141,41 @@ class EmbeddingService:
             logger.error(f"Error generating batch embeddings via LangChain model: {e}. Switching to fallback.")
             self.embeddings_model = FallbackEmbeddings()
             return self.embeddings_model.embed_documents(valid_texts)
+
+    def generate_semantic_embeddings_batch(
+        self, texts: List[str], batch_size: int = 40
+    ) -> tuple[List[List[float]], bool]:
+        """Generate semantic embeddings in bounded batches.
+
+        Returns (vectors, used_semantic). When no semantic provider is configured
+        or all remote batches fail/time out, returns ([], False) so existing instant
+        vectors stay untouched.
+        """
+        valid_texts = [text for text in texts if text and text.strip()]
+        if not valid_texts or isinstance(self.embeddings_model, FallbackEmbeddings):
+            return [], False
+
+        vectors: List[List[float]] = []
+        for start in range(0, len(valid_texts), max(1, batch_size)):
+            batch = valid_texts[start : start + max(1, batch_size)]
+            executor = ThreadPoolExecutor(max_workers=1)
+            fut = executor.submit(self.embeddings_model.embed_documents, batch)
+            try:
+                raw_vectors = fut.result(timeout=_EMBEDDING_BATCH_TIMEOUT_SEC)
+                vectors.extend(self._normalize_dimension(vec) for vec in raw_vectors)
+            except FuturesTimeoutError:
+                logger.warning(
+                    "Background semantic embedding timed out after %ss; keeping instant index vectors.",
+                    _EMBEDDING_BATCH_TIMEOUT_SEC,
+                )
+                return [], False
+            except Exception as exc:
+                logger.warning("Background semantic embedding skipped (%s); keeping instant index vectors.", exc)
+                return [], False
+            finally:
+                executor.shutdown(wait=False)
+
+        return vectors, len(vectors) == len(valid_texts)
 
 
 # -----------------------------------------

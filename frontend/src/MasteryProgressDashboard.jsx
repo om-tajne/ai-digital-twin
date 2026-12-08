@@ -8,6 +8,7 @@ import {
 import { AuthContext } from "./context/AuthContext";
 import { FASTAPI_URL } from "./config";
 import { authFetch } from "./utils/authFetch";
+import { normalizeSubjectLabel } from "./utils/subjectStore";
 
 const API_URL = FASTAPI_URL;
 
@@ -463,14 +464,17 @@ export default function MasteryProgressDashboard() {
     const map = new Map();
 
     skills.forEach((skill) => {
-      if (!map.has(skill.subject)) {
-        map.set(skill.subject, []);
+      const normalized = normalizeSubjectLabel(skill.subject) || "Unknown";
+      const key = normalized.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { label: normalized, items: [] });
       }
 
-      map.get(skill.subject).push(skill);
+      const bucket = map.get(key);
+      bucket.items.push({ ...skill, subject: bucket.label });
     });
 
-    return Array.from(map.entries());
+    return Array.from(map.values()).map((entry) => [entry.label, entry.items]);
   }, [skills]);
 
   /* ----------------------------------------------------------- */

@@ -97,6 +97,15 @@
   border: 1px solid rgba(147, 197, 253, 0.3);
 }
 
+.nav-item-placeholder {
+  cursor: default;
+}
+
+.nav-item-placeholder:hover {
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85) !important;
+}
+
 .nav-icon {
   font-size: 1rem;
   opacity: 0.9;

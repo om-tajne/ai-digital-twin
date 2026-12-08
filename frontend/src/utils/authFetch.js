@@ -62,7 +62,7 @@ export async function authFetch(url, options = {}) {
 export async function pollPdfTaskStatus(
   apiBaseUrl,
   taskId,
-  { onStatus, intervalMs = 400, timeoutMs = 180000 } = {}
+  { onStatus, intervalMs = 250, timeoutMs = 180000 } = {}
 ) {
   const startedAt = Date.now();
   const base = apiBaseUrl.replace(/\/+$/, "");
@@ -85,7 +85,7 @@ export async function pollPdfTaskStatus(
       throw new Error(statusData.error || statusData.message || "PDF processing failed.");
     }
     pollCount += 1;
-    const delay = pollCount < 6 ? intervalMs : Math.max(intervalMs, 800);
+    const delay = pollCount < 8 ? intervalMs : Math.max(intervalMs, 500);
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 
