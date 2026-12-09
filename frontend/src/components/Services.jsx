@@ -29,13 +29,13 @@ const services = [
     icon: "bi-calendar-check",
     title: "Smart Revision Planner",
     description:
-      "A day-by-day study schedule built around your exam date and your actual weaknesses.",
+      "A day-by-day study schedule built around your actual weaknesses.",
   },
   {
     icon: "bi-mic",
     title: "Oral Exam Simulator",
     description:
-      "Practice your viva with an AI examiner that asks real follow-up questions.",
+      "Practice your viva with an AI examiner.",
   },
 ];
 
