@@ -138,14 +138,19 @@ Turns active weak topics from Top Struggles (`< 85%` mastery with missed questio
 
 ### Quick Start
 
-1. **Clone and start all services** (or double-click `start.bat` on Windows):
+1. **Clone the repository:**
    ```bash
-   git clone https://github.com/om-tajne/ai-digital-twin.git
+   git clone https://github.com/CyArt-Tech/ai-digital-twin.git
    cd ai-digital-twin
+   ```
+
+2. **Create `.env` and add your Gemini API key:**
+   Create `.env` from `.env.example` (e.g. `cp .env.example .env`, or run `npm start` once to create `.env` automatically), then open `.env` and insert your own `GEMINI_API_KEY=...` (from https://aistudio.google.com/apikey).
+
+3. **Start all services** (or double-click `start.bat` on Windows):
+   ```bash
    npm start
    ```
-   On the first run, `npm start` creates `.env` from `.env.example`, installs Node and Python dependencies, starts PostgreSQL (`:5434`) and Redis (`:6379`) in Docker, and launches the Node API (`:5000`), FastAPI (`:8000`), Celery worker, and React app (`:5173`).
+   On the first run, `npm start` installs Node and Python dependencies, starts PostgreSQL (`:5434`) and Redis (`:6379`) in Docker, and launches the Node API (`:5000`), FastAPI (`:8000`), Celery worker, and React app (`:5173`). *(Or run `docker compose up --build` after configuring `.env`.)*
 
-2. **Add your API key:** Open `.env`, set `GEMINI_API_KEY=...`, and restart `npm start`.
-
-3. **Open the app:** Go to **http://localhost:5173**.
+4. **Open the app:** Go to **http://localhost:5173**.
