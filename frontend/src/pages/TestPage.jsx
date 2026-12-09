@@ -1502,11 +1502,48 @@ export default function TestPage() {
     }))
   }
 
+  const persistQuizRecord = async (studentId, result) => {
+    const breakdown = Array.isArray(result?.breakdown) ? result.breakdown : [];
+    if (!studentId || !breakdown.length) return;
+
+    const subjects = [
+      ...new Set(
+        breakdown
+          .map((item) => String(item.subjectName || "").trim())
+          .filter(Boolean)
+      ),
+    ];
+    const subjectLabel = (subjects.join(", ") || "General").slice(0, 100);
+    const quizTitle = `Quiz (${breakdown.length}Q): ${subjectLabel}`.slice(0, 255);
+
+    try {
+      const resp = await authFetch(`${API_URL}/api/v1/tests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          student_id: String(studentId),
+          title: quizTitle,
+          subject: subjectLabel,
+          questions: breakdown.map((item) => ({
+            topic: String(item.category || "General").slice(0, 255),
+            question_text: String(item.question || "Question unavailable"),
+            correct_answer: String(item.correctOptionText || "Unavailable").slice(0, 255),
+          })),
+        }),
+      });
+      if (!resp.ok) {
+        console.warn("Quiz test record persistence returned", resp.status);
+      }
+    } catch (err) {
+      console.warn("Quiz test record persistence skipped:", err);
+    }
+  };
+
   /*
    * FINAL QUIZ SUBMISSION
    *
    * 1. Calculate frontend quiz result
-   * 2. Send each answer to mastery endpoint
+   * 2. Persist Test record and send each answer to mastery endpoint
    * 3. Receive BKT mastery response
    * 4. Store mastery response in React
    * 5. Show mastery on Results page
@@ -1528,18 +1565,22 @@ export default function TestPage() {
     setSessionCompletedAt(completedAt);
     setSessionState("results");
 
-    if (!user || (!user.student_id && !user.id)) {
+    const studentId = user?.student_id || user?.id;
+    if (!studentId) {
       console.warn("No logged-in student found. Mastery was not updated.");
       return;
     }
 
-    await saveMasteryUpdates(
-      result.breakdown.map((item) => ({
-        subject: item.subjectName || "General",
-        topic: item.category || "General",
-        isCorrect: Boolean(item.isCorrect),
-      }))
-    );
+    await Promise.all([
+      persistQuizRecord(studentId, result),
+      saveMasteryUpdates(
+        result.breakdown.map((item) => ({
+          subject: item.subjectName || "General",
+          topic: item.category || "General",
+          isCorrect: Boolean(item.isCorrect),
+        }))
+      ),
+    ]);
   };
 
   // Sends one mastery update per answered question; Top Struggles, the Study

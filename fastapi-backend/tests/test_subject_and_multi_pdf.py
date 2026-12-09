@@ -540,7 +540,7 @@ def test_retrieve_subject_chunks_fast_balances_across_multiple_pdfs():
     assert doc2_count == 2
 
 
-def test_record_topic_review_prefers_matching_subject_and_topic():
+def test_record_topic_review_updates_sm2_without_mutating_mastery():
     student_id = uuid.uuid4()
     schedule_id = uuid.uuid4()
     wrong_mastery_id = uuid.uuid4()
@@ -584,12 +584,14 @@ def test_record_topic_review_prefers_matching_subject_and_topic():
         }
     )
 
-    with patch("app.services.mastery_service.redis_client", None):
-        updated_schedule = record_topic_review(db, student_id, schedule_id, quality_score=5)
+    updated_schedule = record_topic_review(db, student_id, schedule_id, quality_score=5)
 
     assert updated_schedule.id == schedule_id
     assert updated_schedule.status == "COMPLETED"
-    assert right_mastery.mastery_score > 0.5
+    assert updated_schedule.repetition_number == 1
+    assert right_mastery.mastery_score == 0.5
+    assert right_mastery.total_questions == 10
+    assert right_mastery.correct_answers == 5
     assert wrong_mastery.mastery_score == 0.5
 
 
@@ -1118,6 +1120,22 @@ def test_mastering_topic_auto_completes_study_planner_tasks():
         status="COMPLETED",
         created_at=now,
     )
+    revised_today_tomorrow = SimpleNamespace(
+        id=uuid.uuid4(),
+        student_id=student_id,
+        subject="Operating Systems",
+        topic="Threads & Multithreading",
+        struggle_score=0.33,
+        priority="LOW",
+        repetition_number=1,
+        easiness_factor=2.60,
+        interval_days=1,
+        estimated_minutes=18,
+        next_review_date=tomorrow,
+        last_reviewed_at=now,
+        status="COMPLETED",
+        created_at=now,
+    )
 
     db = _FakeDB(
         {
@@ -1146,8 +1164,20 @@ def test_mastering_topic_auto_completes_study_planner_tasks():
                     created_at=now,
                     updated_at=now,
                 ),
+                SimpleNamespace(
+                    mastery_id=uuid.uuid4(),
+                    student_id=student_id,
+                    subject="Operating Systems",
+                    topic="Threads & Multithreading",
+                    mastery_score=0.9702,
+                    correct_answers=10,
+                    total_questions=14,
+                    is_archived=False,
+                    created_at=now,
+                    updated_at=now,
+                ),
             ],
-            RevisionSchedule: [pending_today, still_hard_tomorrow],
+            RevisionSchedule: [pending_today, still_hard_tomorrow, revised_today_tomorrow],
         }
     )
 
@@ -1161,12 +1191,16 @@ def test_mastering_topic_auto_completes_study_planner_tasks():
     assert pending_today.status == "COMPLETED"
     assert pending_today.next_review_date == today
 
-    # sync_struggles_to_revision_schedule also clears the mastered Still Hard retry card
+    # sync_struggles_to_revision_schedule also clears mastered Still Hard & Revised future cards
     sync_struggles_to_revision_schedule(db, student_id)
     assert still_hard_tomorrow.status == "COMPLETED"
     assert still_hard_tomorrow.next_review_date == today
     assert still_hard_tomorrow.last_reviewed_at is None
     assert still_hard_tomorrow.repetition_number == 1
+    assert revised_today_tomorrow.status == "COMPLETED"
+    assert revised_today_tomorrow.next_review_date == today
+    assert revised_today_tomorrow.struggle_score == 0.0298
+    assert revised_today_tomorrow.last_reviewed_at == now
 
 
 def test_fallback_questions_strip_pdf_bullets_and_box_glyphs():
@@ -1327,10 +1361,11 @@ def test_balance_workload_keeps_future_sm2_due_and_counts_completed_today():
         }
     )
 
-    # 45m completed today leaves only 15m under a 60m limit, so 21m stays on tomorrow.
+    # 45m completed today leaves 15m on today and 15m on tomorrow under a 60m limit,
+    # so the 21m pending task overflows to day+2 without exceeding tomorrow's 60m cap.
     balance_workload(db, str(student_uuid))
     assert completed_today.next_review_date == tomorrow
-    assert overflow_pending.next_review_date == tomorrow
+    assert overflow_pending.next_review_date == today + timedelta(days=2)
     assert future_sm2_pending.next_review_date == later
 
     # Increasing to 90m (45 + 21 <= 90) pulls the overflow task back to today

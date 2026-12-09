@@ -123,8 +123,8 @@ Turns your weak topics (`< 85%` mastery) into a balanced daily schedule using **
     - `n = 1` → **1 day**
     - `n = 2` → **6 days**
     - `n > 2` → **`round(previous_interval * EF')` days**
-    - *(Also adds `+5` correct / `+5` total questions toward your topic mastery score.)*
-  - Clicking **Still hard** (`q = 2`, below pass threshold `3`) resets the streak (`n = 0`) and schedules a retry for **tomorrow (`1 day`)**, adding `+2` correct / `+5` total questions toward your topic mastery score.
+  - Clicking **Still hard** (`q = 2`, below pass threshold `3`) resets the streak (`n = 0`) and schedules a retry for **tomorrow (`1 day`)**.
+  - *(Reviews only update SM-2 spaced-repetition intervals; Quiz and Viva results own topic mastery and question counts.)*
 - **Daily Workload Balancing:** Topics are spread across subjects by highest struggle first up to your **Daily limit** (`30m–3h` in the dropdown, `15–240` min in the API; default **`60` min**). Tasks that don't fit Today overflow to upcoming days and automatically pull back to Today if you raise your Daily limit (while respecting already-completed minutes today and future SM-2 review dates).
 
 ---

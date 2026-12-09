@@ -324,6 +324,52 @@ def test_reviewed_task_comes_back_when_due(student):
     assert any(t["topic"] == "Paging" for t in due["today_tasks"])
 
 
+def test_review_does_not_inflate_mastery_or_question_counts(student):
+    """Marking a revision card Revised/Still hard updates SM-2 without altering BKT mastery."""
+    db = SessionLocal()
+    try:
+        db.add(StudentMastery(
+            student_id=student,
+            subject="OS",
+            topic="Scheduling",
+            correct_answers=2,
+            total_questions=6,
+            mastery_score=0.2008,
+        ))
+        db.commit()
+        schedule = _create_schedule(
+            db, student,
+            subject="OS",
+            topic="Scheduling",
+            repetition_number=0,
+            easiness_factor=2.5,
+            interval_days=1,
+        )
+        schedule_id = str(schedule.id)
+    finally:
+        db.close()
+
+    resp = client.post(
+        f"{API}/revision/{student}/review",
+        json={"schedule_id": schedule_id, "quality_score": 5},
+        headers=_auth_headers(student),
+    )
+    assert resp.status_code == 200
+
+    db = SessionLocal()
+    try:
+        mastery = db.query(StudentMastery).filter(
+            StudentMastery.student_id == student,
+            StudentMastery.subject == "OS",
+            StudentMastery.topic == "Scheduling",
+        ).first()
+        assert mastery.correct_answers == 2
+        assert mastery.total_questions == 6
+        assert mastery.mastery_score == pytest.approx(0.2008)
+    finally:
+        db.close()
+
+
 def test_plan_unknown_student_is_404(student):
     resp = client.get(f"{API}/revision/{uuid.uuid4()}/plan", headers=_auth_headers(student))
     assert resp.status_code == 404

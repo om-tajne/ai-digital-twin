@@ -277,9 +277,9 @@ export default function ParentsOverview() {
             }
           : null;
 
-        const testsCompleted = Array.isArray(testsRaw?.tests) && testsRaw.tests.length
+        const testsCompleted = Array.isArray(testsRaw?.tests)
           ? testsRaw.tests.length
-          : topics.reduce((sum, t) => sum + Number(t.total_questions || 0), 0);
+          : 0;
 
         setDashData({
           ...EMPTY_DASHBOARD,

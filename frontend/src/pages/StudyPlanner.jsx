@@ -371,8 +371,11 @@ export default function StudyPlanner() {
     });
   }, [filteredPlan, todayKey]);
 
-  const completedCount = dayTasks.filter((task) => task.completed).length;
-  const pendingTasks = dayTasks.filter((task) => !task.completed);
+  const isToday = selectedDate === todayKey;
+  const isFutureDay = selectedDate > todayKey;
+  const isTaskDoneForDay = (task) => Boolean(task.completed && !isFutureDay);
+  const completedCount = dayTasks.filter(isTaskDoneForDay).length;
+  const pendingTasks = dayTasks.filter((task) => !isTaskDoneForDay(task));
   const pendingMinutes = pendingTasks.reduce((sum, task) => sum + task.duration, 0);
   const completionPct = dayTasks.length
     ? Math.round((completedCount / dayTasks.length) * 100)
@@ -454,8 +457,6 @@ export default function StudyPlanner() {
   };
 
   // RENDER
-
-  const isToday = selectedDate === todayKey;
 
   return (
     <div className="sp-page">
@@ -724,8 +725,7 @@ export default function StudyPlanner() {
                     const style = priorityStyle(task.priority);
                     const busy = busyTask === task.id;
                     const scorePct = Math.max(4, Math.min(100, Math.round((task.struggleScore / 1.5) * 100)));
-                    const isFutureDay = selectedDate > todayKey;
-                    const isDoneForSelectedDay = Boolean(task.completed && !isFutureDay);
+                    const isDoneForSelectedDay = isTaskDoneForDay(task);
                     const nextDayText = task.scheduledDate
                       ? relativeDayLabel(task.scheduledDate, todayKey)
                       : "tomorrow";
@@ -760,7 +760,9 @@ export default function StudyPlanner() {
                                   className="sp-badge-sm"
                                   style={{ color: "#34d399", background: "rgba(16,185,129,0.15)", border: "1px solid rgba(16,185,129,0.35)" }}
                                 >
-                                  Revised today · Next {nextDayText}
+                                  {task.scheduledDate && task.scheduledDate <= todayKey
+                                    ? "Revised today · Mastered"
+                                    : `Revised today · Next ${nextDayText}`}
                                 </span>
                               )
                             ) : (
@@ -802,7 +804,7 @@ export default function StudyPlanner() {
 
                         {(!task.completed || isFutureDay || task.markedHardToday) && (
                           <div className="sp-action-col">
-                            {!task.completed && (
+                            {!task.completed && !isFutureDay && (
                               <>
                                 <button
                                   type="button"

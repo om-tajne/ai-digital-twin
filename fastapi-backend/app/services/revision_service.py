@@ -8,7 +8,6 @@ from database.models import (
     RevisionSchedule,
     StudentRevisionSettings,
     StudentMastery,
-    StudentMasteryHistory,
 )
 
 from app.services.sm2_service import SM2State, review as sm2_review
@@ -146,7 +145,7 @@ def _complete_mastered_schedule_row(
     mastery_score: float,
     today: date,
 ) -> bool:
-    """Clear a pending or still-hard Study Planner card once its topic is mastered."""
+    """Clear a pending, retry, or future-scheduled Study Planner card once its topic is mastered."""
     score = max(0.0, min(1.0, float(mastery_score or 0.0)))
     new_struggle = round(max(0.0, 1.0 - score), 4)
     was_pending = getattr(row, "status", None) != "COMPLETED"
@@ -155,12 +154,17 @@ def _complete_mastered_schedule_row(
         and int(getattr(row, "repetition_number", 0) or 0) == 0
         and getattr(row, "last_reviewed_at", None) is not None
     )
-    if not was_pending and not was_still_hard:
+    has_future_due = bool(
+        getattr(row, "next_review_date", None) and row.next_review_date > today
+    )
+    needs_score_sync = float(getattr(row, "struggle_score", 0.0) or 0.0) != new_struggle
+    if not was_pending and not was_still_hard and not has_future_due and not needs_score_sync:
         return False
 
     row.status = "COMPLETED"
     row.struggle_score = new_struggle
-    if row.next_review_date and row.next_review_date > today:
+    row.priority = determine_priority(new_struggle, is_overdue=False)
+    if has_future_due:
         row.next_review_date = today
     if was_still_hard:
         row.last_reviewed_at = None
@@ -505,13 +509,15 @@ def balance_workload(
         )
         .all()
     )
-    completed_today_mins = sum(
-        max(0, int(getattr(t, "estimated_minutes", 0) or 0))
-        for t in completed_tasks
-        if _reviewed_local_date(getattr(t, "last_reviewed_at", None)) == today
-    )
-    if completed_today_mins:
-        daily_workload[today] = completed_today_mins
+    for t in completed_tasks or []:
+        mins = max(0, int(getattr(t, "estimated_minutes", 0) or 0))
+        if mins <= 0:
+            continue
+        if _reviewed_local_date(getattr(t, "last_reviewed_at", None)) == today:
+            daily_workload[today] = daily_workload.get(today, 0) + mins
+        due = getattr(t, "next_review_date", None)
+        if due and due > today:
+            daily_workload[due] = daily_workload.get(due, 0) + mins
 
     # Group tasks by earliest eligible date and round-robin across subjects so
     # daily capacity is shared fairly instead of crowding Today with one subject.
@@ -737,13 +743,8 @@ def record_topic_review(
 
     Steps:
     1. Calculate new SM-2 values.
-    2. Update repetition.
-    3. Update ease factor.
-    4. Update interval.
-    5. Schedule next review.
-    6. Mark current review as completed.
-    7. Update StudentMastery.
-    8. Clear struggle cache.
+    2. Update repetition, ease factor, interval, and next review date.
+    3. Record RevisionHistory audit entry and mark review completed.
     """
 
     # Find revision schedule
@@ -803,87 +804,7 @@ def record_topic_review(
 
     schedule.status = "COMPLETED"
 
-    # Update StudentMastery
-
-    subj_clean = " ".join(str(schedule.subject or "").split()).lower()
-    topic_clean = " ".join(str(schedule.topic or "").split()).lower()
-
-    mastery = None
-    if subj_clean:
-        mastery = (
-            db.query(StudentMastery)
-            .filter(
-                StudentMastery.student_id == student_id,
-                func.lower(func.trim(StudentMastery.subject)) == subj_clean,
-                func.lower(func.trim(StudentMastery.topic)) == topic_clean,
-            )
-            .first()
-        )
-
-    if mastery is None:
-        mastery = (
-            db.query(StudentMastery)
-            .filter(
-                StudentMastery.student_id == student_id,
-                func.lower(func.trim(StudentMastery.topic)) == topic_clean,
-            )
-            .first()
-        )
-
-    if mastery:
-
-        questions_added = 5
-
-        if quality_score >= 3:
-            correct_added = 5
-        else:
-            correct_added = max(
-                1,
-                quality_score,
-            )
-
-        mastery.total_questions = (
-            mastery.total_questions or 0
-        ) + questions_added
-
-        mastery.correct_answers = (
-            mastery.correct_answers or 0
-        ) + correct_added
-
-        mastery.mastery_score = round(
-            mastery.correct_answers
-            / mastery.total_questions,
-            4,
-        )
-
-        # Save mastery history
-
-        history = StudentMasteryHistory(
-            student_id=student_id,
-            mastery_id=mastery.mastery_id,
-            subject=mastery.subject,
-            topic=mastery.topic,
-            mastery_score=mastery.mastery_score,
-            source_type="revision_sm2",
-            source_id=str(schedule_id),
-        )
-
-        db.add(history)
-
-    # Clear struggle cache
-
-    try:
-
-        from app.services.mastery_service import redis_client
-
-        redis_client.delete(
-            f"struggles:{student_id}"
-        )
-
-    except Exception:
-        pass
-
-    # Save changes
+    # Save changes (leave StudentMastery owned strictly by Quiz & Viva evaluations)
 
     db.commit()
     db.refresh(schedule)
