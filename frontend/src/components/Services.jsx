@@ -35,7 +35,7 @@ const services = [
     icon: "bi-mic",
     title: "Oral Exam Simulator",
     description:
-      "Practice your viva with an AI examiner that asks real follow-up questions and gives feedback.",
+      "Practice your viva with an AI examiner that asks real follow-up questions.",
   },
 ];
 
