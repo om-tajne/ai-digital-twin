@@ -140,7 +140,7 @@ Turns active weak topics from Top Struggles (`< 85%` mastery with missed questio
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/CyArt-Tech/ai-digital-twin.git
+   git clone https://github.com/kishan-patel-cyart/ai-digital-twin.git
    cd ai-digital-twin
    ```
 
