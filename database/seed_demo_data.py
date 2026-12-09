@@ -57,7 +57,7 @@ DEMO_PRO_EMAIL = "demo@aidigitaltwin.com"
 DEMO_FREE_EMAIL = "demo.free@aidigitaltwin.com"
 DEMO_GUARDIAN_EMAIL = "parent.demo@aidigitaltwin.com"
 DEMO_PASSWORD = "Demo@1234"
-PRIMARY_USER_EMAIL = "omtajne@gmail.com"
+PRIMARY_USER_EMAIL = os.getenv("PRIMARY_USER_EMAIL", "").strip().lower()
 
 
 def _deterministic_uuid(name: str) -> uuid.UUID:
@@ -548,7 +548,9 @@ def _ensure_payment(
 
 
 def _enrich_primary_user(db: Session) -> Optional[uuid.UUID]:
-    """Safely polish and enrich the primary developer/presenter account if present."""
+    """Safely polish and enrich the primary developer/presenter account if configured."""
+    if not PRIMARY_USER_EMAIL:
+        return None
     student = (
         db.query(Student)
         .filter(func.lower(func.trim(Student.email)) == PRIMARY_USER_EMAIL)

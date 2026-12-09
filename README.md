@@ -108,7 +108,7 @@ Topics are filtered and ranked so you only focus on genuine weak spots:
   - `< 0.45` → **Low Priority**
 
 ### 3. Study Planner (`/study-planner`)
-Turns your weak topics (`< 85%` mastery) into a balanced daily schedule using **SM-2 Spaced Repetition**:
+Turns active weak topics from Top Struggles (`< 85%` mastery with missed questions, capped at `20` topics balanced round-robin across subjects) into a daily schedule using **SM-2 Spaced Repetition**:
 - **Task Priority:** `HIGH` if `struggle_score >= 0.75` (or overdue), `MEDIUM` if `>= 0.45`, else `LOW`.
 - **Estimated Study Time per Topic:**
   ```text
